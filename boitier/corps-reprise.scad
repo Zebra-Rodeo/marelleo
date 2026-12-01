@@ -16,12 +16,23 @@
 // prise, a mesurer au pied a coulisse sur la piece recue. La fiche produit ne
 // la donne pas clairement.
 
+// 2,0, et c'est verifie : la gorge de la prise prend sur le gabarit imprime a
+// cette epaisseur. On a essaye 1,8, qui tenait moins bien. Ne pas redescendre
+// en pensant gagner quelque chose, le raisonnement sur les perimetres du
+// trancheur dit le contraire de ce que fait la piece.
 EPAISSEUR = 2.0;      // paroi au droit de la gorge
 
 DECOUPE_L = 13.6;     // decoupe cotee par le fabricant, coins R1,3
 DECOUPE_H = 6.3;
 DECOUPE_R = 1.3;
-JEU       = 0.3;      // le PLA imprime se retracte, une decoupe nue serre
+
+// Deux jeux, et non un seul. En hauteur, 0,3 mm suffit : le PLA imprime se
+// retracte et une decoupe nue serre. En largeur il faut davantage, parce que
+// ce ne sont pas les cotes du corps de la prise qui passent la, mais ses deux
+// clips lateraux, qui debordent. Mesure sur le gabarit imprime : 0,5 mm de
+// plus de chaque cote.
+JEU_L = 0.3 + 2 * 0.5;
+JEU_H = 0.3;
 
 // Centre de l'ouverture. Releve sur le maillage : l'ancienne fenetre est
 // centree sur x = 230, et montee a z = 7 pour que le collet de 10,3 mm de haut
@@ -31,8 +42,13 @@ CZ = 7.0;
 
 Y_EXT = 120;          // face exterieure de la paroi arriere
 
-PANNEAU_L = 19;       // surface ramenee a l'epaisseur voulue, un peu plus
+PANNEAU_L = 21;       // surface ramenee a l'epaisseur voulue, un peu plus
 PANNEAU_H = 12;       // grande que le collet de 16,7 x 10,3
+
+// 21 et non 19 : la decoupe elargie pour les clips ne laissait plus que 2 mm
+// de matiere de chaque cote, en 2 mm d'epaisseur. On elargit le panneau
+// d'autant, ce qui ne coute rien : l'ancienne poche fait deja 27 mm de large,
+// donc tout ce qui reste en dessous etait creux de toute facon.
 
 // L'ancienne poche, relevee sur le maillage : 24 x 9 mm ramenes a 1 mm. Elle
 // deborde du nouveau panneau, et ce qui depasse resterait a 1 mm, une bande
@@ -69,7 +85,7 @@ module corps_repris() {
 
     // La decoupe, traversante.
     translate([CX, Y_EXT - 20, CZ])
-      prisme_arrondi(DECOUPE_L + JEU, DECOUPE_H + JEU, DECOUPE_R, 25);
+      prisme_arrondi(DECOUPE_L + JEU_L, DECOUPE_H + JEU_H, DECOUPE_R, 25);
 
     percages_nfc();
   }
@@ -103,7 +119,20 @@ INSERT_L  = 3;                       // longueur de l'insert choisi
 INSERT_D  = 3.5;                     // diametre exterieur
 PERCAGE_D = INSERT_D - 0.3;          // un peu plus petit : le laiton s'y ancre
 
-PLOTS_NFC = [[197, 48], [223, 72]];  // centres releves dans le maillage
+// Entraxe recalcule sur le module mesure au pied a coulisse, et non plus
+// releve sur le maillage d'origine. Circuit de 43 x 41, trous de 3 mm dont le
+// centre est a 7,5 mm de chacun des deux bords voisins :
+//
+//   43 - 2 x 7,5 = 28     41 - 2 x 7,5 = 26
+//
+// Le modele d'origine avait suppose 8,5 mm de retrait, d'ou 26 x 24, soit
+// 1 mm de trop par cote. C'est pour cela que les inserts fondus a la main
+// tombent vers l'exterieur des plots plutot qu'en leur centre.
+//
+// On garde le milieu du module exactement ou il etait, en (210, 60) : c'est
+// lui qui place l'antenne sous le cercle grave, et il n'y a aucune raison de
+// le deplacer. Seul l'ecart entre les deux plots change.
+PLOTS_NFC = [[210 - 14, 60 - 13], [210 + 14, 60 + 13]];
 PLOT_Z    = 73;                      // dessous des plots d'origine
 PLAFOND_Z = 76;                      // dessous du plafond
 PERCAGE_P = INSERT_L + 1;            // la reserve recoit la matiere repoussee
@@ -129,10 +158,18 @@ if (GABARIT == "usb")
     translate([CX - 17, Y_EXT - 7, CZ - 11]) cube([34, 8, 22]);
   }
 else if (GABARIT == "nfc")
-  // Pose a plat, comme s'imprime le corps : la tranche de plafond sur le
-  // plateau, les plots vers le haut. On reflechit en Z plutot que de tourner,
-  // pour ne pas inverser la diagonale des deux plots.
-  translate([0, 0, PLAFOND_Z + 2]) mirror([0, 0, 1])
+  // Pose a plat, les plots vers le haut. C'est un demi-tour autour de X, le
+  // geste qu'on ferait avec la piece dans la main, et surtout PAS une
+  // symetrie.
+  //
+  // La difference n'est pas academique. Sur le corps, le module se visse par
+  // en dessous, face antenne vers le plafond. Sur le gabarit il se pose par
+  // au-dessus, donc retourne. Un demi-tour retourne le gabarit avec lui et
+  // les deux se correspondent. Une symetrie, elle, ne retourne rien : elle
+  // produit l'image dans un miroir, que le module ne peut rejoindre qu'en
+  // pivotant. L'entraxe a l'air bon, les deux vis entrent, et la carte est
+  // de biais. C'est exactement ce qu'on a observe avec la version precedente.
+  translate([0, 2 * (PLOTS_NFC[0][1] - 20) + 64, PLAFOND_Z + 2]) rotate([180, 0, 0])
     intersection() {
       corps_repris();
       translate([PLOTS_NFC[0][0] - 20, PLOTS_NFC[0][1] - 20, PLAFOND_Z - PLOT_H])

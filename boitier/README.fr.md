@@ -25,16 +25,31 @@ Le modele a ete dessine sur Fusion 360 en licence loisir, qui est gratuite.
 
 ## Les reprises
 
-Deux scripts OpenSCAD reprennent les pieces imprimees a partir des STL, sans
-passer par Fusion. Les cotes qu'ils utilisent ont toutes ete relevees dans le
-maillage, pas retrouvees de memoire.
+Deux scripts OpenSCAD reprennent les pieces a partir des STL d'origine, sans
+repasser par Fusion. Les cotes qu'ils utilisent ont toutes ete relevees dans
+le maillage ou mesurees au pied a coulisse sur les pieces produites, jamais
+retrouvees de memoire.
+
+**Les STL du tableau ci-dessus sont le resultat de ces scripts.** On les
+regenere en place :
 
 ```sh
-openscad --export-format binstl -o marelleo-corps-v2.stl corps-reprise.scad
-openscad --export-format binstl -o marelleo-base-v2.stl  base-reprise.scad
+openscad --export-format binstl -o marelleo-corps.stl corps-reprise.scad
+openscad --export-format binstl -o marelleo-base.stl  base-reprise.scad
+```
+
+Et les deux gabarits, qui ne sont pas versionnes parce qu'ils se jettent apres
+usage :
+
+```sh
 openscad -D GABARIT="usb" --export-format binstl -o gabarit-usb.stl corps-reprise.scad
 openscad -D GABARIT="nfc" --export-format binstl -o gabarit-nfc.stl corps-reprise.scad
 ```
+
+> **Ces deux pieces n'ont pas encore ete imprimees en entier.** Les gabarits
+> ont valide separement l'entraxe du lecteur et la decoupe de la prise, mais
+> le corps complet sort d'ici sans avoir ete monte. Et la fixation du
+> haut-parleur n'est pas reprise : c'est le dernier point ouvert.
 
 **`base-reprise.scad` : les quatre trous du raft.** Ils faisaient 0,95 mm pour
 des inserts M2,5 de 3,5 mm de diametre exterieur. L'insert devait deplacer
@@ -51,19 +66,41 @@ l'ancienne ouverture la paroi avait ete creusee a 1 mm, ailleurs elle fait
 4 mm : le script comble la poche, ramene toute la surface du collet a
 `EPAISSEUR`, et perce la decoupe.
 
+La decoupe est elargie de 0,5 mm de chaque cote par rapport a la cote du
+fabricant. Ce ne sont pas les flancs de la prise qui passent la, mais ses deux
+clips lateraux, qui debordent : mesure faite sur le gabarit imprime.
+
 Les deux plots du lecteur NFC, 12 x 12 x 3 mm, etaient pleins : aucun
-avant-trou, d'ou la matiere qui part partout quand on y fond un insert, et
-3 mm de prise pour un insert qui en fait 5. Ils sont perces a 3,2 mm, et
-allonges seulement si l'insert choisi l'exige. `INSERT_L` vaut 3 par defaut,
-ce qui laisse le module exactement ou il est : allonger les plots eloigne
-l'antenne de la figurine, et c'est la portee du lecteur qui paie.
+avant-trou, d'ou la matiere qui part partout quand on y fond un insert. Ils
+sont maintenant perces a 3,2 mm sur 4 mm de profondeur, 3 mm de plot plus
+1 mm dans le plafond qui sert de reserve a la matiere repoussee.
+
+Leur entraxe a ete corrige aussi. Le module mesure 43 x 41 mm et ses deux vis
+sont a 7,5 mm de chacun des deux bords voisins, soit **28 x 26 mm** entre
+centres. Le modele d'origine supposait 8,5 mm de retrait, donc 26 x 24 : un
+millimetre de trop par cote. Ca se voit sur une boite deja montee, aux inserts
+fondus vers l'exterieur des plots plutot qu'en leur centre. Le milieu du
+module, lui, ne bouge pas : c'est lui qui place l'antenne sous le cercle
+grave.
+
+`INSERT_L` vaut 3 par defaut, ce qui laisse le module exactement ou il est. Un
+insert de 5 mm depasse alors de 1 mm sous le plot et le module repose sur son
+bord, ce qui est voulu : allonger les plots pour l'avaler entierement
+eloignerait l'antenne de la figurine, et c'est la portee du lecteur qui paie.
 
 `EPAISSEUR` et `INSERT_L` sont les deux chiffres a revoir selon les pieces que
-tu as. Le gabarit est une tranche de 34 x 18 mm prise autour de la decoupe,
-meme epaisseur et meme sens d'impression : dix minutes de PLA pour savoir si
-la gorge prend, au lieu de dix heures de boitier.
+tu as. L'epaisseur est a 2,0 mm, mesure faite : c'est la que la gorge de la
+prise prend sur le gabarit imprime.
 
-Le gabarit `nfc` porte les deux plots a leur entraxe exact, 26 x 24 mm. On y
-presente le module avant d'imprimer le boitier : s'il ne tombe pas en face,
-c'est que ce clone de PN532 n'a pas le meme percage que celui pour lequel les
-plots ont ete dessines, et il faut les deplacer avant et non apres.
+## Les gabarits
+
+Des tranches du corps, meme epaisseur et meme sens d'impression. Dix minutes
+de PLA pour savoir si une piece entre, au lieu de dix heures de boitier.
+
+Celui du NFC porte les deux plots a leur entraxe. Il est pose **par un
+demi-tour autour de X, pas par une symetrie**, et la nuance a coute un essai.
+Dans la boite le module se visse par en dessous ; sur le gabarit il se pose
+par au-dessus, donc retourne. Un demi-tour retourne le gabarit avec lui et les
+deux se correspondent. Une symetrie, elle, produit l'image dans un miroir, que
+le module ne peut rejoindre qu'en pivotant : les deux vis entrent, l'entraxe a
+l'air juste, et la carte est de biais.
