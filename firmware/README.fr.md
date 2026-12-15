@@ -45,7 +45,7 @@ une ligne sur la console. Les deux pieges sont expliques dans
 | `maj.cpp` | la mise a jour par le reseau, avec retour arriere |
 | `pn532_hsu.cpp` | le lecteur NFC en liaison serie |
 | `batterie.cpp` | la tension, traduite en une jauge qui ne remonte pas |
-| `carillon.cpp` | les deux notes, fabriquees echantillon par echantillon |
+| `carillon.cpp` | les deux notes, fabriquees echantillon par echantillon, et l'appel de la boite oubliee |
 
 La page web est compilee dans le micrologiciel : aucune ressource exterieure,
 puisque la boite doit savoir repondre sans acces a internet.

@@ -43,7 +43,7 @@ above the settings concerned.
 | `maj.cpp` | updating over the network, with rollback |
 | `pn532_hsu.cpp` | the NFC reader over serial |
 | `batterie.cpp` | the voltage, turned into a gauge that never goes back up |
-| `carillon.cpp` | the two notes, generated sample by sample |
+| `carillon.cpp` | the two notes, generated sample by sample, and the call of a box left on |
 
 The source is commented in French, which is the language I think in while
 writing it. The identifiers follow: `biblio` is the library, `figurine` is a

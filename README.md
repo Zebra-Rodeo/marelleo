@@ -34,6 +34,7 @@ Everything is configured from a browser, on the home WiFi, at
 | Short press | pause, resume, or restart a finished list |
 | Long press | next track |
 | Knob | volume, and power off at the click at the bottom of its travel |
+| Left switched on | it calls out, on battery, three minutes after it was last touched |
 
 Formats played: MP3 and M4A. The stories live on a microSD card.
 

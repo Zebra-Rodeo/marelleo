@@ -35,6 +35,7 @@ jour toute seule.
 | Appui court | pause, reprise, ou relance d'une liste finie |
 | Appui long | piste suivante |
 | Molette | volume, et extinction au clic de butée basse |
+| Oubliée allumée | elle appelle, sur batterie, trois minutes après la dernière fois qu'on l'a touchée |
 
 Formats lus : MP3 et M4A. Les histoires vivent sur une carte microSD.
 

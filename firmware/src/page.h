@@ -92,6 +92,9 @@ button{font:inherit;cursor:pointer;border-radius:10px;border:1px solid transpare
 .pastille{display:inline-flex;align-items:center;gap:.35rem;font-size:.75rem;font-weight:600;color:var(--joue);flex:none}
 .pastille::before{content:"";width:.45rem;height:.45rem;border-radius:50%;background:currentColor}
 .pastille.pause{color:var(--pause)}
+.pastille.chargement{color:var(--doux)}
+.pastille.chargement::before{animation:pouls 1.1s ease-in-out infinite}
+@keyframes pouls{0%,100%{opacity:1}50%{opacity:.25}}
 
 .playlist{list-style:none;margin:.75rem 0 0;padding:.15rem .5rem;counter-reset:piste;
   background:var(--creux);border-radius:12px}
@@ -421,10 +424,12 @@ function afficherEtat(e) {
   const l = e.lecture, charge = !!l.figurine;
   $('carte-lecture').hidden = !charge;
   if (charge) {
-    const libelles = {joue: 'En lecture', pause: 'En pause', arret: 'Arrêtée'};
+    const libelles = {joue: 'En lecture', pause: 'En pause', arret: 'Arrêtée',
+                      chargement: 'Connexion…'};
     const p = $('pastille');
-    p.textContent = libelles[l.etat];
-    p.className = 'pastille' + (l.etat === 'pause' ? ' pause' : '');
+    p.textContent = libelles[l.etat] || '';
+    p.className = 'pastille' + (l.etat === 'pause' ? ' pause' :
+                                l.etat === 'chargement' ? ' chargement' : '');
     p.style.color = l.etat === 'arret' ? 'var(--doux)' : '';
     $('lecture-nom').textContent = l.figurine.nom || 'Figurine à nommer';
     const total = (l.figurine.pistes || []).length;
@@ -432,7 +437,8 @@ function afficherEtat(e) {
       ? joliNom(l.fichier) + ' · ' + (l.piste + 1) + ' sur ' + total
       : total + ' piste' + (total > 1 ? 's' : '');
     $('bascule').textContent = l.etat === 'joue' ? '❚❚' : '▶';
-    $('suivante').disabled = total < 2;
+    $('bascule').disabled = l.etat === 'chargement';
+    $('suivante').disabled = total < 2 || l.etat === 'chargement';
   }
 
   afficherTelechargement(e.telechargement, avant && avant.telechargement);
@@ -589,8 +595,10 @@ function dessinerFigurines() {
                                   f.nouvelle ? 'Badgée à l\'instant' : resume(f));
     if (l && l.figurine && l.figurine.uid === f.uid && l.etat !== 'arret') {
       const p = document.createElement('span');
-      p.className = 'pastille' + (l.etat === 'pause' ? ' pause' : '');
-      p.textContent = l.etat === 'pause' ? 'Pause' : 'Joue';
+      p.className = 'pastille' + (l.etat === 'pause' ? ' pause' :
+                                  l.etat === 'chargement' ? ' chargement' : '');
+      p.textContent = l.etat === 'pause' ? 'Pause' :
+                      l.etat === 'chargement' ? 'Connexion' : 'Joue';
       rangee.append(p);
     }
     const fleche = document.createElement('span');

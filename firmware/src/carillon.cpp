@@ -1,6 +1,7 @@
 #include "carillon.h"
 #include <driver/i2s_std.h>
 #include <math.h>
+#include <string.h>
 
 namespace {
   constexpr uint32_t ECH = 44100;        // frequence d'echantillonnage
@@ -88,6 +89,90 @@ void jouer(const Note* air, size_t notes,
   i2s_del_channel(tx);
 }
 }  // namespace
+
+// --- le signal de chargement, ecrit une fois sur la carte
+
+namespace {
+void ecrire32(uint8_t* p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+void ecrire16(uint8_t* p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
+}
+
+namespace {
+// Une phrase a graver : des notes et des silences, hertz nul valant silence.
+struct Temps { float hertz; uint16_t ms; };
+
+bool ecrireWav(fs::FS& fs, const char* chemin, const Temps* phrase, size_t n, float crete) {
+  uint32_t trames = 0;
+  for (size_t i = 0; i < n; i++) trames += (uint32_t)ECH * phrase[i].ms / 1000;
+  const uint32_t octets = trames * 2;             // mono, 16 bits
+
+  // On compare la taille plutot que l'existence : une phrase qui change de
+  // forme doit se regraver sur les boites deja en service.
+  if (fs.exists(chemin)) {
+    File ancien = fs.open(chemin, "r");
+    const size_t taille = ancien ? ancien.size() : 0;
+    if (ancien) ancien.close();
+    if (taille == octets + 44) return true;
+    fs.remove(chemin);
+  }
+  fs.mkdir("/systeme");
+
+  uint8_t entete[44] = {'R','I','F','F',0,0,0,0,'W','A','V','E','f','m','t',' '};
+  ecrire32(entete + 4,  36 + octets);
+  ecrire32(entete + 16, 16);                      // taille du bloc fmt
+  ecrire16(entete + 20, 1);                       // PCM
+  ecrire16(entete + 22, 1);                       // un canal
+  ecrire32(entete + 24, ECH);
+  ecrire32(entete + 28, ECH * 2);                 // octets par seconde
+  ecrire16(entete + 32, 2);                       // alignement de trame
+  ecrire16(entete + 34, 16);                      // bits par echantillon
+  memcpy(entete + 36, "data", 4);
+  ecrire32(entete + 40, octets);
+
+  File f = fs.open(chemin, "w", true);
+  if (!f) return false;
+  if (f.write(entete, sizeof entete) != sizeof entete) { f.close(); return false; }
+
+  static int16_t tampon[BLOC];
+  for (size_t i = 0; i < n; i++) {
+    const uint32_t total = (uint32_t)ECH * phrase[i].ms / 1000;
+    const float pas = 2.0f * (float)M_PI * phrase[i].hertz / ECH;
+    for (uint32_t m = 0; m < total; ) {
+      size_t k = 0;
+      while (k < BLOC && m < total) {
+        tampon[k++] = phrase[i].hertz > 0
+                    ? (int16_t)(sinf(pas * m) * enveloppe(m, total) * crete) : 0;
+        m++;
+      }
+      if (f.write((uint8_t*)tampon, k * 2) != k * 2) { f.close(); fs.remove(chemin); return false; }
+    }
+  }
+  f.close();
+  return true;
+}
+}  // namespace
+
+// Trois notes qui montent, precedees d'un silence. L'ampli sort de sa veille
+// quand on leve sa broche SD : les premieres millisecondes partent dans ce
+// reveil, et une note unique de 90 ms y laissait la moitie d'elle-meme.
+bool ecrireSignal(fs::FS& fs, const char* chemin) {
+  static const Temps PHRASE[] = {
+    {0.0f, 60}, {587.33f, 110}, {0.0f, 80}, {739.99f, 110}, {0.0f, 80}, {880.00f, 150},
+  };
+  return ecrireWav(fs, chemin, PHRASE, sizeof PHRASE / sizeof *PHRASE, 7000.0f);
+}
+
+// L'appel de la boite qu'on a oublie d'eteindre. Une tierce mineure
+// descendante, sol puis mi : c'est l'intervalle qu'on chante d'une piece a
+// l'autre pour appeler quelqu'un, et il ne ressemble a aucune alarme. Repete
+// deux fois pour qu'on le reconnaisse comme une demande et non comme un hoquet.
+bool ecrireRappel(fs::FS& fs, const char* chemin) {
+  static const Temps PHRASE[] = {
+    {0.0f, 60},  {783.99f, 180}, {0.0f, 40}, {659.25f, 260},
+    {0.0f, 220}, {783.99f, 180}, {0.0f, 40}, {659.25f, 320},
+  };
+  return ecrireWav(fs, chemin, PHRASE, sizeof PHRASE / sizeof *PHRASE, 8500.0f);
+}
 
 void carillon(uint8_t bclk, uint8_t lrc, uint8_t dout, uint8_t volume, uint8_t volumeMax) {
   jouer(BONJOUR, sizeof BONJOUR / sizeof *BONJOUR, bclk, lrc, dout, volume, volumeMax);
