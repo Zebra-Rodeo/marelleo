@@ -46,9 +46,19 @@ une ligne sur la console. Les deux pieges sont expliques dans
 | `pn532_hsu.cpp` | le lecteur NFC en liaison serie |
 | `batterie.cpp` | la tension, traduite en une jauge qui ne remonte pas |
 | `carillon.cpp` | les deux notes, fabriquees echantillon par echantillon, et l'appel de la boite oubliee |
+| `pointeuse.cpp` | l'etat de lecture : quelle figurine, quelle piste, pause, reprise des flux |
+| `extinction.h`, `rappel.h`, `journal.h` | l'extinction a la molette, l'appel de la boite oubliee, le journal des demarrages |
 
 La page web est compilee dans le micrologiciel : aucune ressource exterieure,
 puisque la boite doit savoir repondre sans acces a internet.
+
+## Les tests
+
+```
+pio test -e natif
+```
+
+Ils tournent sur l'ordinateur, sans carte. Ils ne verifient pas le materiel mais les decisions : ce que la boite conclut d'un appui, d'une molette, d'un flux qui se tait, d'une carte qui refuse d'ecrire. Le faux Arduino de `test/soutien` remplace le vrai, et le temps n'y avance que si le test l'avance. L'audio, le WiFi, le NFC et la mise a jour ne sont pas couverts : ceux-la se verifient sur une boite.
 
 ## Travailler l'interface sans la boite
 

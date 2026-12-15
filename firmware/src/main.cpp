@@ -11,12 +11,17 @@
 #include <WiFi.h>
 #include <atomic>
 #include <vector>
+#include <esp_system.h>
 #include "pn532_hsu.h"
+#include "pointeuse.h"
 #include "batterie.h"
 #include "carillon.h"
 #include "library.h"
 #include "commandes.h"
+#include "extinction.h"
+#include "journal.h"
 #include "maj.h"
+#include "rappel.h"
 #include "reseau.h"
 #include "serveur.h"
 #include "version.h"
@@ -132,11 +137,23 @@ void modeCharge(bool materielDemarre);   // defini plus bas, appele des le demar
 void verrou(bool tenu);
 void reveillerRappel();                  // defini avec le rappel, appele avant
 
-// Survit a ESP.restart(), pas a une coupure de courant. Sert a ne pas dire au
-// revoir deux fois, ni a saluer une boite qui vient de prendre conge : quand la
-// molette etait seulement au minimum, et non au declic, la boite repart et se
-// retrouve exactement dans l'etat qui l'avait fait sonner.
-RTC_DATA_ATTR bool adieuDit = false;
+// Sert a ne pas saluer une boite qui vient de prendre conge : quand la molette
+// etait seulement au minimum, et non au declic, la boite repart et se retrouve
+// exactement dans l'etat qui l'avait fait sonner.
+//
+// RTC_NOINIT_ATTR, et pas RTC_DATA_ATTR comme avant. La seconde ne tient qu'a
+// travers un sommeil profond : a chaque ESP.restart() le chargeur d'amorcage
+// recharge la section et la variable repartait a faux. La boite saluait donc,
+// prenait conge, redemarrait, et recommencait, sans fin, carillon compris.
+//
+// Le revers de NOINIT est que la valeur est quelconque a la mise sous tension.
+// D'ou une marque et non un booleen, et on ne la croit que si le demarrage est
+// bien un redemarrage logiciel.
+RTC_NOINIT_ATTR uint32_t adieuMarque;
+constexpr uint32_t ADIEU_DIT = 0xAD1E0D17;
+
+// La decision elle-meme, verifiee sur l'ordinateur : voir extinction.h.
+Extinction extinction(VOLUME_MIN, VOLUME_REVEIL, VEILLE_STABLE_MS);
 
 Audio      audio;
 Pn532Hsu   nfc(Serial1, PIN_NFC_RX, PIN_NFC_TX);
@@ -146,42 +163,27 @@ Batterie   batterie;
 Reseau     reseau;
 Serveur    serveur;
 
-// --- la lecture, en mode pointeuse
-// On badge une figurine et sa liste de pistes joue jusqu'au bout, meme figurine
-// retiree. Badger une autre figurine remplace la lecture. Badger la meme reprend
-// si elle etait en pause, et ne fait rien si elle joue deja : un enfant qui la
-// repose dix fois ne doit pas relancer dix fois le debut. Le bouton devient la
-// commande principale, pause et reprise en appui court, piste suivante en long.
-enum class Lecture { Arret, Joue, Pause, Chargement };
-Lecture lecture = Lecture::Arret;
+// --- la lecture
+// L'etat de lecture, quelle figurine, quelle piste, en pause ou non, vit dans
+// pointeuse.cpp, a l'ecart du materiel et sous test. Ne restent ici que les
+// deux drapeaux que la tache audio leve et que la pointeuse consomme.
 
 // Leve par la tache audio en fin de fichier, lu par la boucle principale. On ne
 // relance rien depuis le rappel : il s'execute dans audio.loop(), et y appeler
 // connecttoFS() rentrerait dans l'objet audio en pleine boucle.
 std::atomic<bool> finDePiste{false};
 
-// Leve par la tache audio quand un flux s'est tu sans fin de piste. connecttohost()
-// rend vrai des que la connexion est ouverte, avant d'avoir lu un seul en-tete :
-// si le serveur met plus de cinq secondes a repondre, la bibliotheque abandonne
-// dans son loop(), coupe tout, et ne dit rien. La boite restait alors « en
-// lecture » sur un silence, jusqu'a ce qu'on rebadge. Meme silence quand une
-// reconnexion interne de la bibliotheque echoue en plein direct.
+// Leve par la tache audio quand une lecture s'est tue sans fin de piste.
+// connecttohost() rend vrai des que la connexion est ouverte, avant d'avoir lu
+// un seul en-tete : si le serveur met plus de cinq secondes a repondre, la
+// bibliotheque abandonne dans son loop(), coupe tout, et ne dit rien. La boite
+// restait alors « en lecture » sur un silence, jusqu'a ce qu'on rebadge. Meme
+// silence quand une reconnexion interne de la bibliotheque echoue en plein
+// direct, ou quand un fichier abime s'arrete au milieu.
 std::atomic<bool> fluxMuet{false};
-bool fluxAttendu = false;   // la tache seule : un flux ouvert doit tourner
+bool lectureAttendue = false;   // la tache seule : ce qui est ouvert doit tourner
 
-String   fichierOuvert;  // fichier que le lecteur tient ouvert, vide sinon
-String   uidCharge;      // figurine dont la liste est chargee, meme retiree
-String   uidPose;        // figurine physiquement posee en ce moment, vide sinon
-size_t   pisteCourante = 0;   // index de la piste jouee, dans la liste de la figurine
-
-// L'ordre dans lequel on parcourt la liste. Il vaut 0,1,2... pour une figurine
-// normale, et une permutation pour une figurine en lecture aleatoire. La liste
-// elle-meme ne bouge jamais : celui qui la modifie dans la page doit la
-// retrouver telle qu'il l'a laissee.
-std::vector<uint16_t> ordre;
-size_t   position = 0;        // ou l'on en est dans cet ordre
 bool     figurinePosee = false;
-String   dernierBadge;   // derniere figurine badgee, connue ou non : celle que la page configure
 uint8_t  absences = 0;
 uint32_t derniereScrutation = 0;
 uint8_t  volume = 0;     // toujours dicte par la position du potentiometre
@@ -205,7 +207,6 @@ void led(uint8_t r, uint8_t g, uint8_t b) { rgbLedWrite(PIN_LED, r, g, b); }
 //
 // Desormais la boucle demande, la tache execute, et elle seule touche a l'objet.
 enum class Demande  : uint8_t { Ouvrir, Arreter, Pause, Reprise, Volume, Rappel };
-enum class Ouverture : uint8_t { Repos, EnCours, Ouverte, Echouee };
 
 struct OrdreAudio {
   Demande  quoi;
@@ -217,11 +218,16 @@ struct OrdreAudio {
 // Badger deux figurines coup sur coup empilait deux ouvertures, et la seconde
 // attendait que la premiere ait fini de se connecter a une radio dont plus
 // personne ne voulait. Chaque demande porte donc un numero, et la tache jette
-// celles qui ne sont plus la derniere.
+// celles qui ne sont plus la derniere. C'est la pointeuse qui numerote ; elle
+// annonce aussi un numero a chaque arret, pour perimer ce qui est en route.
 std::atomic<uint32_t> numeroOuverture{0};
 
+// Ce que la tache repond a une ouverture. Le numero revient avec : la reponse
+// a une question qu'on ne pose plus est reconnue et jetee par la pointeuse.
+struct ResultatAudio { uint32_t numero; bool ouverte; };
+
 QueueHandle_t ordresAudio = nullptr;
-std::atomic<Ouverture> ouverture{Ouverture::Repos};   // la tache ecrit, la boucle lit
+QueueHandle_t resultatsAudio = nullptr;
 
 void poster(Demande quoi, const String& piste = String(), uint8_t valeur = 0) {
   OrdreAudio o{};
@@ -240,23 +246,25 @@ void attendreAudio(uint32_t limite = 3000) {
   delay(40);
 }
 
-const char* nomLecture() {
-  switch (lecture) {
-    case Lecture::Joue:       return "joue";
-    case Lecture::Pause:      return "pause";
-    case Lecture::Chargement: return "chargement";
-    default:                  return "arret";
+// La pointeuse parle a la tache audio par cette porte, et par elle seule.
+struct SortiesBoite : SortiesAudio {
+  void ouvrir(const String& piste, uint32_t numero) override {
+    numeroOuverture = numero;
+    poster(Demande::Ouvrir, piste);
   }
-}
+  void arreter(uint32_t numero) override {
+    numeroOuverture = numero;
+    poster(Demande::Arreter);
+  }
+  void pause() override   { poster(Demande::Pause); }
+  void reprise() override { poster(Demande::Reprise); }
+  void ampli(bool reveille) override { digitalWrite(PIN_AMP_SD, reveille ? HIGH : LOW); }
+  // esp_random() tire du bruit materiel, la ou random() non initialise rendrait
+  // la meme suite a chaque demarrage.
+  uint32_t hasard() override { return esp_random(); }
+} sorties;
 
-void arreter(const char* raison) {
-  poster(Demande::Arreter);
-  ouverture = Ouverture::Repos;
-  digitalWrite(PIN_AMP_SD, LOW);
-  lecture = Lecture::Arret;
-  fichierOuvert = "";
-  Serial.printf("  %s\n", raison);
-}
+Pointeuse pointeuse(biblio, sorties);
 
 // Une seule ecriture ratee condamne toutes les suivantes : la reponse corrompue
 // a SEND_STATUS desynchronise le pilote et la carte, et rien ne les resynchronise
@@ -269,7 +277,7 @@ void arreter(const char* raison) {
 // lecture avant, sinon elle continue de lire dans un descripteur mort.
 bool reparerStockage() {
   if (!contenuSurSD) return false;
-  if (lecture != Lecture::Arret) arreter("carte remontee, lecture arretee");
+  if (pointeuse.lecture() != Lecture::Arret) pointeuse.arreter("carte remontee, lecture arretee");
   SD.end();
   spiSD.end();
   delay(20);
@@ -278,24 +286,6 @@ bool reparerStockage() {
   Serial.printf("carte SD : remontage %s\n", ok ? "reussi" : "echoue");
   return ok;
 }
-
-// Une piste est soit un fichier de la carte, soit une adresse a suivre en
-// direct. La bibliotheque audio sait les deux, par deux portes voisines ; le
-// reste du programme n'a pas a savoir laquelle est ouverte. Une figurine
-// "radio" n'est donc pas un cas particulier : c'est une figurine dont la liste
-// contient une adresse au lieu d'un nom de fichier.
-bool estUnFlux(const String& piste) {
-  return piste.startsWith("http://") || piste.startsWith("https://");
-}
-
-// Un direct ne se termine pas, il tombe. On le rattrape, mais une adresse morte
-// ne doit pas faire tourner la boite en rond : cinq reprises, et on passe a la
-// suite. Un flux qui a tenu ses trente secondes a fait ses preuves, son
-// compteur repart de zero.
-constexpr uint8_t  REPRISES_FLUX_MAX = 5;
-constexpr uint32_t FLUX_TENU_MS = 30000;
-uint32_t debutFlux = 0;
-uint8_t  reprisesFlux = 0;
 
 constexpr const char* CHEMIN_SIGNAL = "/systeme/chargement.wav";
 constexpr const char* CHEMIN_RAPPEL = "/systeme/rappel.wav";
@@ -315,6 +305,14 @@ void signalerChargement() {
 
 // Ce que la tache fait quand elle recoit un ordre. Tout ce qui entre dans
 // l'objet audio passe par ici, et par nulle part ailleurs.
+// Ce que la tache retient d'un fichier en pause, pour le cas ou l'appel de la
+// boite oubliee passe par-dessus : la bibliotheque audio ne tient qu'un fichier
+// ouvert a la fois, jouer le rappel ferme donc l'histoire en pause. On note ou
+// elle en etait, a la seconde pres, et la reprise la rouvre a cet endroit.
+String  pisteTache;            // le dernier fichier ou flux ouvert avec succes
+bool    fichierEnPause = false;
+int32_t repriseSecondes = -1;  // >= 0 : le rappel a ferme le fichier en pause
+
 void executerOrdre(const OrdreAudio& o) {
   switch (o.quoi) {
     case Demande::Ouvrir: {
@@ -322,18 +320,35 @@ void executerOrdre(const OrdreAudio& o) {
         Serial.println("  ouverture perimee, ignoree");
         return;
       }
+      // La piste d'avant finit ici, quoi qu'il arrive ensuite. Ses drapeaux
+      // partent avec elle : une fin de piste annoncee pendant que l'ordre
+      // attendait dans la file aurait ete prise pour la fin de la nouvelle.
+      lectureAttendue = false;
+      finDePiste = false;
+      fluxMuet = false;
+      fichierEnPause = false;
+      repriseSecondes = -1;
       const String piste = o.piste;
       bool ouvert;
-      if (estUnFlux(piste)) {
+      if (Pointeuse::estUnFlux(piste)) {
         // Sans reseau, inutile d'attendre le temps mort d'une resolution DNS.
         if (!reseau.connecte()) { Serial.println("  flux : pas de reseau"); ouvert = false; }
         else { signalerChargement(); ouvert = audio.connecttohost(piste.c_str()); }
-        if (ouvert) debutFlux = millis();
       } else {
         ouvert = contenu && audio.connecttoFS(*contenu, piste.c_str());
       }
-      fluxAttendu = ouvert && estUnFlux(piste);
-      ouverture = ouvert ? Ouverture::Ouverte : Ouverture::Echouee;
+      // Ouvrir une radio prend des secondes : on a pu arreter, ou badger autre
+      // chose, pendant ce temps. Ce qui vient de s'ouvrir n'interesse alors
+      // plus personne, on le referme et on ne repond rien.
+      if (o.numero != numeroOuverture.load()) {
+        Serial.println("  ouverture perimee, refermee");
+        audio.stopSong();
+        return;
+      }
+      lectureAttendue = ouvert;
+      if (ouvert) pisteTache = piste;
+      ResultatAudio r{o.numero, ouvert};
+      xQueueSend(resultatsAudio, &r, 0);
       break;
     }
     // L'appel de la boite oubliee. Il ne passe pas par l'ouverture d'une piste :
@@ -341,7 +356,11 @@ void executerOrdre(const OrdreAudio& o) {
     // doit rien en voir.
     case Demande::Rappel: {
       if (!contenu || !contenu->exists(CHEMIN_RAPPEL)) break;
-      fluxAttendu = false;
+      lectureAttendue = false;
+      // Une histoire en pause : on retient ou elle en est avant de la fermer.
+      // Au deuxieme rappel elle est deja fermee, la position notee reste.
+      if (fichierEnPause && repriseSecondes < 0)
+        repriseSecondes = (int32_t)audio.getAudioCurrentTime();
       digitalWrite(PIN_AMP_SD, HIGH);
       if (audio.connecttoFS(*contenu, CHEMIN_RAPPEL)) {
         const uint32_t debut = millis();
@@ -351,9 +370,39 @@ void executerOrdre(const OrdreAudio& o) {
       digitalWrite(PIN_AMP_SD, LOW);
       break;
     }
-    case Demande::Arreter: fluxAttendu = false; audio.stopSong(); break;
+    case Demande::Arreter:
+      lectureAttendue = false;
+      fichierEnPause = false;
+      repriseSecondes = -1;
+      audio.stopSong();
+      break;
+    // pauseResume() est une bascule : un ordre perdu, ou donne deux fois, et la
+    // boite jouait quand on la croyait en pause. On regarde donc ou en est le
+    // lecteur avant de basculer, et pause comme reprise deviennent sans effet
+    // quand elles sont deja faites.
     case Demande::Pause:
-    case Demande::Reprise: audio.pauseResume();         break;
+      lectureAttendue = false;
+      if (audio.isRunning()) { audio.pauseResume(); fichierEnPause = true; }
+      break;
+    case Demande::Reprise:
+      if (repriseSecondes >= 0) {
+        // Le rappel est passe par la : le fichier est ferme, on le rouvre ou il
+        // en etait. S'il ne se rouvre pas, c'est un silence comme un autre, et
+        // la pointeuse passera a la piste suivante.
+        finDePiste = false;
+        const bool rouvert = contenu &&
+            audio.connecttoFS(*contenu, pisteTache.c_str(), repriseSecondes);
+        Serial.printf("  reprise a %d s apres un rappel%s\n",
+                      (int)repriseSecondes, rouvert ? "" : " : fichier illisible");
+        lectureAttendue = rouvert;
+        if (!rouvert) fluxMuet = true;
+      } else {
+        if (!audio.isRunning()) audio.pauseResume();
+        lectureAttendue = audio.isRunning();
+      }
+      fichierEnPause = false;
+      repriseSecondes = -1;
+      break;
     case Demande::Volume:  audio.setVolume(o.valeur);   break;
   }
 }
@@ -368,164 +417,36 @@ void tacheAudio(void*) {
     // point de relache, et cette tache est prioritaire sur la boucle principale :
     // personne ne peut consommer finDePiste entre les deux. Abaisser sa priorite
     // ou glisser un delai ici rendrait le faux positif possible.
-    if (fluxAttendu && !audio.isRunning()) {
-      fluxAttendu = false;
+    if (lectureAttendue && !audio.isRunning()) {
+      lectureAttendue = false;
       if (!finDePiste.load()) fluxMuet = true;
     }
     vTaskDelay(1);
   }
 }
 
-// Demande l'ouverture d'une piste. Rend la main tout de suite : c'est
-// suivreOuverture(), dans la boucle, qui apprendra si elle s'est ouverte.
-String pisteDemandee;
-size_t essai = 0;        // position tentee, dans l'ordre de lecture
 
-void demanderOuverture(const String& piste) {
-  finDePiste = false;   // une fin de piste en retard ne doit pas sauter celle-ci
-  fluxMuet = false;
-  digitalWrite(PIN_AMP_SD, HIGH);
-  pisteDemandee = piste;
-  numeroOuverture++;
-  ouverture = Ouverture::EnCours;
-  lecture = Lecture::Chargement;
-  poster(Demande::Ouvrir, piste);
-}
+Journal journal;
 
-// Joue la liste a partir d'un index. Une piste illisible est sautee plutot que
-// de laisser la boite muette ; la boucle est bornee par la liste, jamais infinie.
-// A appeler chaque fois qu'une figurine est chargee, ou rechargee apres une
-// liste terminee : deux ecoutes de suite ne doivent pas donner le meme desordre.
-void preparerOrdre(const Figurine& f) {
-  ordre.resize(f.pistes.size());
-  for (size_t i = 0; i < ordre.size(); i++) ordre[i] = (uint16_t)i;
-  if (!f.aleatoire || ordre.size() < 2) return;
-  // Melange de Fisher-Yates. esp_random() tire du bruit materiel, la ou random()
-  // non initialise rendrait la meme suite a chaque demarrage.
-  for (size_t i = ordre.size() - 1; i > 0; i--) {
-    size_t j = esp_random() % (i + 1);
-    std::swap(ordre[i], ordre[j]);
+// Ce que le processeur dit de son propre demarrage, ramene a ce qui nous
+// interesse : c'etait voulu, ou ca ne l'etait pas.
+Journal::Cause causeDuDemarrage() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:   return Journal::Allumage;
+    case ESP_RST_SW:        return Journal::Logiciel;
+    case ESP_RST_DEEPSLEEP: return Journal::Reveil;
+    case ESP_RST_PANIC:     return Journal::Panique;
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:       return Journal::ChienDeGarde;
+    case ESP_RST_BROWNOUT:  return Journal::SousTension;
+    default:                return Journal::Inconnue;
   }
-}
-
-// L'argument est une position dans l'ordre, pas un index de piste. Les deux se
-// confondent hors lecture aleatoire.
-void jouerDepuis(const Figurine& f, size_t depart) {
-  if (ordre.size() != f.pistes.size()) preparerOrdre(f);
-  for (size_t p = depart; p < ordre.size(); p++) {
-    size_t i = ordre[p];
-    if (i >= f.pistes.size()) continue;
-    Serial.printf("  %s [%u/%u]%s -> %s\n", f.nom.c_str(),
-                  (unsigned)p + 1, (unsigned)f.pistes.size(),
-                  f.aleatoire ? " melange" : "", f.pistes[i].c_str());
-    essai = p;
-    reprisesFlux = 0;          // piste neuve : le compteur de reprises repart
-    demanderOuverture(f.pistes[i]);
-    return;
-  }
-  arreter("fin de la liste");
-}
-
-// La tache a repondu : la piste joue, ou elle est illisible et on passe a la
-// suivante. Une liste entierement illisible s'arrete, elle ne tourne pas en rond.
-void suivreOuverture() {
-  const Ouverture o = ouverture.load();
-  if (o != Ouverture::Ouverte && o != Ouverture::Echouee) return;
-  ouverture = Ouverture::Repos;
-
-  if (o == Ouverture::Ouverte) {
-    position = essai;
-    pisteCourante = essai < ordre.size() ? ordre[essai] : 0;
-    lecture = Lecture::Joue;
-    fichierOuvert = pisteDemandee;
-    return;
-  }
-
-  Serial.println("  illisible, piste suivante");
-  const Figurine* f = uidCharge.length() ? biblio.pour(uidCharge) : nullptr;
-  if (f && essai + 1 < ordre.size()) jouerDepuis(*f, essai + 1);
-  else                               arreter("fin de la liste");
-}
-
-// Un direct ne se met pas en pause. Mettre en pause un flux laisse la
-// connexion ouverte sur une source qu'on ne consomme plus : le tampon se
-// remplit, le serveur finit par fermer, et la reprise joue du son perime ou
-// rien du tout. On ferme donc, et on rouvrira. Vu de l'enfant, c'est la meme
-// pause ; vu de la radio, c'est un depart propre.
-void mettreEnPause() {
-  if (lecture != Lecture::Joue) return;
-  digitalWrite(PIN_AMP_SD, LOW);
-  poster(estUnFlux(fichierOuvert) ? Demande::Arreter : Demande::Pause);
-  lecture = Lecture::Pause;
-}
-
-void reprendre() {
-  if (lecture != Lecture::Pause) return;
-  digitalWrite(PIN_AMP_SD, HIGH);
-  if (estUnFlux(fichierOuvert)) {
-    essai = position;
-    demanderOuverture(fichierOuvert);   // une radio se reprend en se rouvrant
-    return;
-  }
-  poster(Demande::Reprise);
-  lecture = Lecture::Joue;
 }
 
 void surPose(const String& uid) {
-  uidPose = uid;
-  dernierBadge = uid;
   reveillerRappel();   // quelqu'un est la, la boite n'a plus a appeler
-  // Une figurine inconnue joue la figurine par defaut si library.json en definit
-  // une, typiquement un message « pas encore d'histoire » : c'est un geste
-  // volontaire de l'enfant, qui merite une reponse. Sans defaut, elle
-  // n'interrompt pas l'histoire en cours.
-  const Figurine* f = biblio.pour(uid);
-  if (!f) { Serial.printf("  figurine inconnue : %s\n", uid.c_str()); return; }
-
-  if (uid == uidCharge) {
-    if (lecture == Lecture::Pause)     { Serial.println("  reprise"); reprendre(); }
-    else if (lecture == Lecture::Joue) { Serial.println("  deja en lecture"); }
-    else if (lecture == Lecture::Chargement) { Serial.println("  deja en cours d'ouverture"); }
-    else { preparerOrdre(*f); jouerDepuis(*f, 0); }   // liste finie : on recommence
-    return;
-  }
-  uidCharge = uid;
-  preparerOrdre(*f);
-  jouerDepuis(*f, 0);
-}
-
-// Appui court, ou bouton lecture de la page : reprend une pause, et relance la
-// liste de la figurine chargee si elle est finie ou arretee.
-bool lancerOuReprendre() {
-  if (lecture == Lecture::Pause)      { reprendre(); return true; }
-  if (lecture == Lecture::Joue)       return true;
-  if (lecture == Lecture::Chargement) return true;
-  const Figurine* f = uidCharge.length() ? biblio.pour(uidCharge) : nullptr;
-  if (!f) return false;
-  preparerOrdre(*f);
-  jouerDepuis(*f, 0);
-  return true;
-}
-
-// Appui long, ou bouton suivante de la page. Reboucle, parce que c'est volontaire.
-bool pisteSuivante() {
-  const Figurine* f = uidCharge.length() ? biblio.pour(uidCharge) : nullptr;
-  if (!f || f->pistes.size() < 2) return false;
-  jouerDepuis(*f, (position + 1) % ordre.size());
-  return true;
-}
-
-// En mode pointeuse, retirer la figurine ne touche pas a la lecture.
-void surRetrait() {
-  uidPose = "";
-  Serial.println("  retiree");
-  // En mode « la figurine doit rester posee », retirer la figurine met en
-  // pause plutot que d'arreter : la reposer reprend ou l'on en etait, ce que
-  // surPose() fait deja.
-  if (biblio.poseRequise() && lecture == Lecture::Joue) {
-    Serial.println("  pause, la figurine doit rester posee");
-    mettreEnPause();
-  }
+  pointeuse.surPose(uid);
 }
 
 // --- la boite oubliee allumee
@@ -540,66 +461,23 @@ void surRetrait() {
 // secondes dans une chambre la nuit est pire que la batterie vide.
 // Le premier appel se fait attendre : une histoire qui vient de finir n'est pas
 // une boite oubliee, c'est souvent un enfant parti chercher une autre figurine.
-constexpr uint32_t PREMIER_RAPPEL_MS = 180000;
-constexpr uint32_t RAPPEL_MS = 45000;
-constexpr uint8_t  RAPPELS_MAX = 20;
-
-uint32_t dernierRappel = 0;
-uint8_t  rappelsFaits = 0;
+// Trois minutes avant le premier appel, quarante-cinq secondes entre les
+// suivants, vingt appels en tout. La decision est dans rappel.h.
+Rappel rappel(180000, 45000, 20);
 
 // Quelqu'un s'occupe de la boite : on repart de zero, et elle a de nouveau le
 // droit d'appeler plus tard.
-void reveillerRappel() { dernierRappel = millis(); rappelsFaits = 0; }
+void reveillerRappel() { rappel.reveiller(millis()); }
 
 void rappelerSiOubliee() {
-  if (lecture != Lecture::Arret || batterie.surSecteur() || maj.occupee()) { reveillerRappel(); return; }
-  if (rappelsFaits >= RAPPELS_MAX) return;
-  if (millis() - dernierRappel < (rappelsFaits ? RAPPEL_MS : PREMIER_RAPPEL_MS)) return;
-  dernierRappel = millis();
-  rappelsFaits++;
+  // En pause aussi : une boite oubliee en pause est une boite oubliee. Seules
+  // la lecture et l'ouverture d'une piste la tiennent eveillee.
+  const Lecture l = pointeuse.lecture();
+  const bool auRepos = l == Lecture::Arret || l == Lecture::Pause;
+  if (!rappel.suivre(auRepos, batterie.surSecteur(), maj.occupee(), millis())) return;
   Serial.printf("rappel : toujours allumee (%u sur %u)\n",
-                (unsigned)rappelsFaits, (unsigned)RAPPELS_MAX);
+                (unsigned)rappel.faits(), (unsigned)rappel.maximum());
   poster(Demande::Rappel);
-}
-
-// Fin de fichier signalee par la tache audio : piste suivante, ou fin de liste.
-// Une liste qui s'acheve s'arrete, elle ne reboucle pas : c'est souvent l'heure
-// du coucher. L'appui long, lui, reboucle, parce qu'il est volontaire.
-//
-// Une adresse qui annonce sa fin est une piste finie, comme un fichier : une
-// meditation 6mins, un episode. Une radio n'en annonce jamais, elle tombe, et
-// la bibliotheque la rattrape seule ; quand elle n'y arrive pas, c'est le
-// silence de fluxMuet, et c'est lui qu'on reprend. Reprendre aussi les fins
-// annoncees relancait l'adresse en boucle : 6mins rend la meme seance pendant
-// quinze minutes, la boite l'aurait jouee sans fin.
-void suivreFinDePiste() {
-  // L'etat se teste avant de consommer : entre l'ouverture reussie et le
-  // passage en lecture, il y a quelques millisecondes ou un flux peut deja se
-  // taire. Consommer le drapeau la aurait jete le silence, et la boite serait
-  // restee « en lecture » sur rien. Les drapeaux sont remis a zero a chaque
-  // ouverture, donc rien ne traine.
-  if (lecture != Lecture::Joue) return;
-  const bool muet = fluxMuet.exchange(false);
-  const bool fin = finDePiste.exchange(false);
-  if (!muet && !fin) return;
-  const String piste = fichierOuvert;
-  fichierOuvert = "";   // la bibliotheque audio l'a deja ferme
-
-  // Une radio qui se tait parce que le WiFi a hoquete doit revenir toute seule.
-  if (muet && estUnFlux(piste)) {
-    if (millis() - debutFlux >= FLUX_TENU_MS) reprisesFlux = 0;
-    if (reprisesFlux < REPRISES_FLUX_MAX) {
-      reprisesFlux++;
-      Serial.printf("  flux muet, reprise %u sur %u\n", reprisesFlux, REPRISES_FLUX_MAX);
-      demanderOuverture(piste);   // meme piste : le compteur de reprises tient
-      return;
-    }
-    Serial.println("  flux perdu, on passe a la suite");
-  }
-
-  const Figurine* f = uidCharge.length() ? biblio.pour(uidCharge) : nullptr;
-  if (f) jouerDepuis(*f, position + 1);
-  else   arreter("fin de la piste");
 }
 
 // Outils de developpement sur le port serie :
@@ -642,18 +520,14 @@ void lireCommandeSerie() {
     ligne.trim();
     if (ligne.startsWith("jouer ")) {
       String chemin = ligne.substring(6);
-      uidCharge = "";   // hors figurine : rien a enchainer derriere
       Serial.printf("serie : jouer %s\n", chemin.c_str());
-      ordre.assign(1, 0);
-      essai = 0;
-      reprisesFlux = 0;
-      demanderOuverture(chemin);   // suivreOuverture() dira si elle s'est ouverte
+      pointeuse.jouerLibre(chemin);   // la pointeuse dira si elle s'est ouverte
     } else if (ligne.startsWith("badger ")) {
       Serial.printf("serie : badge %s\n", ligne.substring(7).c_str());
       surPose(ligne.substring(7));
     } else if (ligne == "retirer") {
       Serial.println("serie : retrait");
-      surRetrait();
+      pointeuse.surRetrait();
     } else if (ligne.startsWith("bancsd ")) {
       bancSD(ligne.substring(7).toInt());
     } else if (ligne == "radio off") {
@@ -671,55 +545,6 @@ void lireCommandeSerie() {
   }
 }
 
-// Commandes venues de la page ou de l'app. Elles passent par la boucle
-// principale, comme le lecteur NFC et le bouton : aucun partage entre taches.
-bool commander(const String& action, const String& uid, String& erreur) {
-  Serial.printf("commande : %s %s\n", action.c_str(), uid.c_str());
-  if (action == "pause") {
-    if (lecture != Lecture::Joue) { erreur = "rien ne joue"; return false; }
-    mettreEnPause();
-    return true;
-  }
-  if (action == "lecture") {
-    if (!lancerOuReprendre()) { erreur = "aucune figurine chargee"; return false; }
-    return true;
-  }
-  if (action == "suivante") {
-    if (!pisteSuivante()) { erreur = "pas de piste suivante"; return false; }
-    return true;
-  }
-  if (action == "arreter") {
-    if (lecture == Lecture::Arret) { erreur = "deja arretee"; return false; }
-    arreter("arretee depuis la page");
-    return true;
-  }
-  if (action == "lire") {
-    const Figurine* f = biblio.explicite(uid);
-    if (!f) { erreur = "figurine inconnue"; return false; }
-    uidCharge = uid;
-    preparerOrdre(*f);
-    jouerDepuis(*f, 0);
-    return true;
-  }
-  erreur = "action inconnue : " + action;
-  return false;
-}
-
-// La liste d'une figurine vient de changer. Si c'est celle qui est chargee, on
-// ne continue pas l'ancien contenu : on relance le nouveau si elle jouait, et
-// on l'arrete sinon, pour que la prochaine lecture parte bien de la nouvelle
-// liste plutot que de reprendre un fichier qui n'en fait plus partie.
-void surModification(const String& uid) {
-  if (uid != uidCharge) return;
-  const Figurine* f = biblio.explicite(uid);
-  if (f && lecture == Lecture::Joue) {
-    Serial.println("  liste modifiee, on relance");
-    preparerOrdre(*f);
-    jouerDepuis(*f, 0);
-  }
-  else if (lecture != Lecture::Arret) arreter("liste modifiee, lecture arretee");
-}
-
 // connue dit si la figurine est explicitement associee ; f est ce qu'elle joue,
 // eventuellement la figurine par defaut.
 void publierFigurine(JsonObject o, const String& uid, const Figurine* f) {
@@ -735,20 +560,33 @@ void publierFigurine(JsonObject o, const String& uid, const Figurine* f) {
 // Ce que la page voit de la boite. La lire ne change rien a son comportement.
 void publierEtat(JsonDocument& d) {
   JsonObject l = d["lecture"].to<JsonObject>();
-  l["etat"] = nomLecture();
+  l["etat"] = pointeuse.nomLecture();
+  const String& uidCharge = pointeuse.uidCharge();
   if (uidCharge.length()) {
     publierFigurine(l["figurine"].to<JsonObject>(), uidCharge, biblio.pour(uidCharge));
-    l["piste"] = pisteCourante;
+    l["piste"] = pointeuse.pisteCourante();
   }
-  if (fichierOuvert.length()) l["fichier"] = fichierOuvert;
+  if (pointeuse.fichierOuvert().length()) l["fichier"] = pointeuse.fichierOuvert();
 
+  const String& dernierBadge = pointeuse.dernierBadge();
   if (dernierBadge.length()) {
     JsonObject b = d["badge"].to<JsonObject>();
     publierFigurine(b, dernierBadge, biblio.explicite(dernierBadge));
-    b["posee"] = dernierBadge == uidPose;
+    b["posee"] = dernierBadge == pointeuse.uidPose();
   } else {
     d["badge"] = nullptr;
   }
+
+  // Pour les boites montees, qui n'ont plus de port serie : la cause de ce
+  // demarrage, et le compte de ceux qui n'auraient pas du avoir lieu.
+  JsonObject j = d["demarrage"].to<JsonObject>();
+  j["cause"] = Journal::nom(journal.cause());
+  j["anomalies"] = journal.anomalies();
+  if (journal.anomalies()) j["derniere"] = Journal::nom(journal.derniere());
+
+  // Combien de fois la boite a appele depuis qu'on l'a touchee : de quoi
+  // verifier depuis la page que le rappel part bien, sans tendre l'oreille.
+  d["rappels"] = rappel.faits();
 
   d["poseRequise"] = biblio.poseRequise();
   d["molette"]  = commandes.potBrut();   // brut, pour regler les seuils de veille
@@ -801,12 +639,12 @@ void surCommande(Evenement e) {
                     volume, VOLUME_MIN, VOLUME_MAX, commandes.potBrut());
       break;
     case Evenement::LecturePause:
-      if (lecture == Lecture::Joue) { mettreEnPause(); Serial.println("pause"); }
-      else if (lancerOuReprendre())  Serial.println("lecture");
+      if (pointeuse.lecture() == Lecture::Joue) { pointeuse.mettreEnPause(); Serial.println("pause"); }
+      else if (pointeuse.lancerOuReprendre())  Serial.println("lecture");
       else                           Serial.println("aucune figurine badgee");
       break;
     case Evenement::Suivant:
-      if (pisteSuivante()) Serial.println("piste suivante");
+      if (pointeuse.pisteSuivante()) Serial.println("piste suivante");
       else                 Serial.println("pas de piste suivante");
       break;
     default: break;
@@ -832,6 +670,9 @@ void sonderPot() {
 
 void setup() {
   Serial.begin(115200); delay(700);
+  journal.noter(causeDuDemarrage());
+  Serial.printf("demarrage : %s, %u anomalie(s) au journal\n",
+                Journal::nom(journal.cause()), (unsigned)journal.anomalies());
   Serial.printf("\n=== boite a histoires %s ===\n", MARELLEO_VERSION);
   sonderPot();   // toujours : deux liaisons coupees ont deja ete trouvees ainsi
   pinMode(PIN_AMP_SD, OUTPUT); digitalWrite(PIN_AMP_SD, LOW);
@@ -888,8 +729,9 @@ void setup() {
   // Molette remontee : le dernier adieu ne compte plus. Toujours en bas : la
   // boite vient de saluer et de repartir, elle ne va pas dire bonjour par
   // dessus.
-  if (volume >= VOLUME_REVEIL) adieuDit = false;
-  if (!adieuDit) {
+  extinction.demarrer(volume, esp_reset_reason() == ESP_RST_SW && adieuMarque == ADIEU_DIT);
+  adieuMarque = extinction.adieuDit() ? ADIEU_DIT : 0;
+  if (extinction.doitSaluer()) {
     digitalWrite(PIN_AMP_SD, HIGH);
     carillon(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DOUT, volume, VOLUME_MAX);
     digitalWrite(PIN_AMP_SD, LOW);
@@ -908,6 +750,7 @@ void setup() {
   if (contenu && !ecrireRappel(*contenu, CHEMIN_RAPPEL))
     Serial.println("rappel : ecriture impossible");
   ordresAudio = xQueueCreate(6, sizeof(OrdreAudio));
+  resultatsAudio = xQueueCreate(6, sizeof(ResultatAudio));
   xTaskCreatePinnedToCore(tacheAudio, "audio", 8192, nullptr, 4, nullptr, 1);
 
   // Bouton maintenu trois secondes a l'allumage : on efface les identifiants
@@ -928,13 +771,17 @@ void setup() {
   reseau.begin(effacer);
   Lecteur lecteur;
   lecteur.etat      = publierEtat;
-  lecteur.commander = commander;
-  lecteur.modifiee  = surModification;
+  // Commandes venues de la page ou de l'app. Elles passent par la boucle
+  // principale, comme le lecteur NFC et le bouton : aucun partage entre taches.
+  lecteur.commander = [](const String& action, const String& uid, String& erreur) {
+    return pointeuse.commander(action, uid, erreur);
+  };
+  lecteur.modifiee  = [](const String& uid) { pointeuse.surModification(uid); };
   lecteur.espaceLibre = []() -> uint64_t {
     return contenuSurSD ? SD.totalBytes() - SD.usedBytes() : LittleFS.totalBytes() - LittleFS.usedBytes();
   };
   lecteur.liberer   = [](const String& chemin) {
-    if (chemin == fichierOuvert) arreter("fichier remplace ou supprime, lecture arretee");
+    if (chemin == pointeuse.fichierOuvert()) pointeuse.arreter("fichier remplace ou supprime, lecture arretee");
   };
   lecteur.reparer   = []() { reparerStockage(); };
   serveur.begin(contenu, biblio, lecteur, reseau);
@@ -969,7 +816,7 @@ void verrou(bool tenu) {
 // Le geste d'extinction, entendu. L'amplificateur dort entre deux lectures : on
 // le reveille le temps de la phrase, sinon elle part dans le vide.
 void adieu() {
-  if (lecture != Lecture::Arret) arreter("extinction");
+  if (pointeuse.lecture() != Lecture::Arret) pointeuse.arreter("extinction");
   attendreAudio();      // le carillon prend le bus, la tache doit en avoir fini
   digitalWrite(PIN_AMP_SD, HIGH);
   carillonAdieu(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DOUT, commandes.volume(), VOLUME_MAX);
@@ -997,7 +844,7 @@ void modeCharge(bool materielDemarre) {
   // pas, et le PN532 dort deja puisqu'il sort de sa mise sous tension sans
   // qu'on lui ait parle. Il n'y a donc rien a eteindre.
   if (materielDemarre) {
-    if (lecture != Lecture::Arret) arreter("mise en veille");
+    if (pointeuse.lecture() != Lecture::Arret) pointeuse.arreter("mise en veille");
     // Le lecteur NFC ne sert a rien ici et consomme une dizaine de milliamperes
     // au repos. On l'endort. Sa LED, elle, restera probablement allumee : sur
     // ces modules elle est cablee sur l'alimentation, que la carte ne peut pas
@@ -1062,25 +909,17 @@ void loop() {
   //
   // Sans verrou, sur le prototype, le declic coupe tout avant qu'on ait pu
   // dire quoi que ce soit : on laisse alors la boite tranquille.
-  static uint32_t basDepuis = 0;
-  static bool enBas = false;
-  const uint8_t niveau = commandes.volume();
-  if (niveau == VOLUME_MIN)          enBas = true;
-  else if (niveau >= VOLUME_REVEIL)  enBas = false;   // entre les deux, on ne change pas d'avis
-
   const bool peutSaluer = PIN_ARRET != 255 || batterie.surSecteur();
-  if (enBas && peutSaluer) {
-    if (!basDepuis) { basDepuis = millis(); verrou(true); }
-    else if (!adieuDit && millis() - basDepuis > VEILLE_STABLE_MS) {
-      adieuDit = true;
-      eteindre();              // ne revient que si la boite est restee en vie
-      basDepuis = 0;
-    }
-  } else if (!enBas) {
-    if (basDepuis && !batterie.surSecteur()) verrou(false);
-    basDepuis = 0;
-    adieuDit = false;
+  switch (extinction.suivre(commandes.volume(), peutSaluer, batterie.surSecteur(), millis())) {
+    case Extinction::Geste::TenirVerrou:  verrou(true);  break;
+    case Extinction::Geste::LacherVerrou: verrou(false); break;
+    case Extinction::Geste::Eteindre:
+      adieuMarque = ADIEU_DIT;   // avant de sonner : eteindre() ne revient pas
+      eteindre();
+      break;
+    default: break;
   }
+  adieuMarque = extinction.adieuDit() ? ADIEU_DIT : 0;
 
   // Le reseau passe avant la scrutation NFC, qui ne tourne que toutes les
   // 250 ms : place apres, chaque requete web attendrait jusqu'a ce delai.
@@ -1095,10 +934,12 @@ void loop() {
 
   // Graver le micrologiciel pendant qu'une histoire joue, c'est demander a la
   // meme puce flash de servir deux maitres. On coupe le son, poliment.
-  if (maj.occupee() && lecture != Lecture::Arret) arreter("mise a jour en cours");
+  if (maj.occupee() && pointeuse.lecture() != Lecture::Arret) pointeuse.arreter("mise a jour en cours");
 
-  suivreOuverture();
-  suivreFinDePiste();
+  ResultatAudio r;
+  while (xQueueReceive(resultatsAudio, &r, 0) == pdTRUE)
+    pointeuse.resultatOuverture(r.numero, r.ouverte, millis());
+  pointeuse.suivre(finDePiste, fluxMuet, millis());
   rappelerSiOubliee();
   lireCommandeSerie();
 
@@ -1124,9 +965,10 @@ void loop() {
     absences = 0;
     if (!figurinePosee) { figurinePosee = true; surPose(enHex(uid, len)); }
   } else if (figurinePosee && ++absences >= MISSES_BEFORE_REMOVED) {
-    figurinePosee = false; absences = 0; surRetrait();
+    figurinePosee = false; absences = 0; pointeuse.surRetrait();
   }
 
+  const Lecture lecture = pointeuse.lecture();
   if (lecture == Lecture::Joue)             led(0, 30, 0);
   else if (lecture == Lecture::Chargement) led(0, 12, 30);
   else if (lecture == Lecture::Pause)      led(25, 12, 0);

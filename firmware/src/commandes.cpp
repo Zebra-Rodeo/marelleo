@@ -91,6 +91,23 @@ bool Potentiometre::lire() {
   // a zero et le volume ne bouge pas : c'est exactement le comportement voulu.
   // Sans cela le niveau papilloterait tout seul, molette immobile.
   uint8_t n = versNiveau(_brut);
+
+  // Et une marge, parce que la stabilite ne suffit pas. Le bruit n'alterne pas
+  // toujours : trois echantillons d'affilee du meme cote arrivent plusieurs
+  // fois par minute, mesure au banc d'essai, 98 bascules en une minute sur une
+  // frontiere. Chacune passait pour une main sur la molette. Pour quitter un
+  // cran il faut donc depasser la frontiere d'un quart de cran, et non
+  // l'effleurer.
+  //
+  // Sauf vers le minimum. C'est sur lui que se decide l'extinction, et la butee
+  // basse flotte jusqu'a 80 pour un seuil a 114 : y ajouter une marge laisserait
+  // une molette descendue a fond au cran du dessus, et la boite allumee.
+  if (n != _niveau && n != _mini) {
+    const int32_t marge = ((int32_t)ADC_HAUT - ADC_BAS) / (_maxi - _mini) / 4;
+    const int32_t recule = (int32_t)_brut + (n > _niveau ? -marge : marge);
+    if (versNiveau((uint16_t)constrain(recule, (int32_t)ADC_BAS, (int32_t)ADC_HAUT)) == _niveau)
+      n = _niveau;
+  }
   if (n != _candidat) { _candidat = n; _depuis = millis(); return false; }
   if (_candidat == _niveau) return false;
   if (millis() - _depuis < POT_STABLE_MS) return false;

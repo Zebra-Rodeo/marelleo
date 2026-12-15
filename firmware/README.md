@@ -44,6 +44,8 @@ above the settings concerned.
 | `pn532_hsu.cpp` | the NFC reader over serial |
 | `batterie.cpp` | the voltage, turned into a gauge that never goes back up |
 | `carillon.cpp` | the two notes, generated sample by sample, and the call of a box left on |
+| `pointeuse.cpp` | the playback state: which figurine, which track, pause, stream recovery |
+| `extinction.h`, `rappel.h`, `journal.h` | switching off with the knob, the call of a box left on, the boot journal |
 
 The source is commented in French, which is the language I think in while
 writing it. The identifiers follow: `biblio` is the library, `figurine` is a
@@ -52,6 +54,14 @@ update.
 
 The web page is compiled into the firmware: no external resources, since the
 box has to answer without internet access.
+
+## Tests
+
+```
+pio test -e natif
+```
+
+They run on the computer, with no board. They do not check the hardware but the decisions: what the box concludes from a press, a knob, a stream that goes silent, a card that refuses to write. The fake Arduino in `test/soutien` stands in for the real one, and time only moves when a test moves it. Audio, WiFi, NFC and updates are not covered: those are checked on a real box.
 
 ## Working on the interface without the box
 
