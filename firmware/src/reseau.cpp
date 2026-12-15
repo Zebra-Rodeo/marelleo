@@ -1,4 +1,5 @@
 #include "reseau.h"
+#include "trace.h"
 #include <WiFi.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
@@ -113,9 +114,21 @@ void Reseau::begin(bool effacerIdentifiants) {
   WiFi.mode(WIFI_STA);
 
   if (effacerIdentifiants) {
-    WiFi.disconnect(false, true);   // efface les identifiants de la NVS
-    delay(100);
-    Serial.println("reseau : identifiants effaces");
+    // On ecrit soi-meme un reseau vide dans la NVS, par le chemin qu'emprunte
+    // forcer() pour en enregistrer un, puis on relit. WiFi.disconnect(false,
+    // true) faisait semblant : il refuse d'effacer tant que l'interface n'a pas
+    // annonce son demarrage, ce qui arrive un instant apres WiFi.mode(), rend
+    // false, et personne ne regardait. La boite jouait sa confirmation et se
+    // reconnectait au reseau qu'elle venait d'« oublier ».
+    wifi_config_t vide = {};
+    esp_wifi_set_storage(WIFI_STORAGE_FLASH);
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &vide);
+    if (err != ESP_OK || ssidEnregistre().length()) {
+      Serial.printf("reseau : effacement refuse (0x%x), remise a zero du WiFi\n", (unsigned)err);
+      esp_wifi_restore();           // le grand moyen : toute la configuration WiFi
+    }
+    Serial.printf("reseau : identifiants %s\n",
+                  ssidEnregistre().length() ? "TOUJOURS LA" : "effaces");
   }
 
   dernierContact = millis();        // point de depart du delai de secours
@@ -245,6 +258,7 @@ void Reseau::forcer(const String& ssid, const String& motDePasse) {
   esp_wifi_set_storage(WIFI_STORAGE_FLASH);
   esp_wifi_set_config(WIFI_IF_STA, &conf);
   Serial.printf("reseau : %s enregistre, redemarrage\n", ssid.c_str());
+  noterRedemarrage("wifi impose par le port serie");
   delay(300);
   ESP.restart();
 }

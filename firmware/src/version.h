@@ -1,7 +1,7 @@
 // Version du micrologiciel, publiee par /api/infos. L'app s'en sert pour savoir
 // ce que la boite sait faire.
 #pragma once
-#define MARELLEO_VERSION "0.8.3"
+#define MARELLEO_VERSION "0.8.8"
 
 // Ou la boite va chercher sa prochaine version. Une boite neuve sait donc se
 // mettre a jour sans qu'on lui dise rien. L'adresse n'est pas modifiable depuis

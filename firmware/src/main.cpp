@@ -20,6 +20,9 @@
 #include "commandes.h"
 #include "extinction.h"
 #include "journal.h"
+#include "trace.h"
+#include "boitenoire.h"
+#include <WiFi.h>
 #include "maj.h"
 #include "rappel.h"
 #include "reseau.h"
@@ -150,6 +153,11 @@ void reveillerRappel();                  // defini avec le rappel, appele avant
 // D'ou une marque et non un booleen, et on ne la croit que si le demarrage est
 // bien un redemarrage logiciel.
 RTC_NOINIT_ATTR uint32_t adieuMarque;
+RTC_NOINIT_ATTR Trace trace;
+BoiteNoire noire;
+bool verrouTenu = false;
+uint8_t phaseExperience = 0;   // 1 : depart en douceur, voir setup(), juste avant le reseau
+void jalon(uint8_t etape);   // note dans la boite noire ou en est le demarrage
 constexpr uint32_t ADIEU_DIT = 0xAD1E0D17;
 
 // La decision elle-meme, verifiee sur l'ordinateur : voir extinction.h.
@@ -583,6 +591,35 @@ void publierEtat(JsonDocument& d) {
   j["cause"] = Journal::nom(journal.cause());
   j["anomalies"] = journal.anomalies();
   if (journal.anomalies()) j["derniere"] = Journal::nom(journal.derniere());
+  // Les huit derniers demarrages, du plus ancien a celui en cours.
+  JsonArray vols = j["vols"].to<JsonArray>();
+  j["demarrages"] = noire.total();
+  for (uint8_t i = 0; i < BoiteNoire::VOLS; i++) {
+    const BoiteNoire::Vol& v = noire.vol(i);
+    if (!v.cause) continue;
+    JsonObject o = vols.add<JsonObject>();
+    o["cause"]   = v.cause;          // 1 allumage, 3 logiciel, 4 plantage, 5-7 chien de garde, 9 sous-tension
+    o["etape"]   = BoiteNoire::nomEtape(v.etape);
+    if (v.phase) o["doux"] = true;       // parti en douceur apres une mort prematuree
+    o["s"]       = v.dixiemes / 10.0f;
+    o["niveau"]  = v.niveau;
+    o["molette"] = v.molette;
+    o["secteur"] = (bool)v.secteur;
+    o["mV"]      = v.millivolts;
+    o["verrou"]  = (bool)v.verrou;
+    if (v.raison[0]) o["raison"] = v.raison;
+  }
+  if (trace.marque == TRACE_VALIDE) {
+    trace.raison[sizeof trace.raison - 1] = 0;
+    JsonObject t = j["redemarrage"].to<JsonObject>();
+    t["raison"]     = trace.raison;
+    t["combien"]    = trace.redemarrages;
+    t["apresMs"]    = trace.apresMs;
+    t["molette"]    = trace.molette;
+    t["niveau"]     = trace.niveau;
+    t["secteur"]    = (bool)trace.secteur;
+    t["millivolts"] = trace.millivolts;
+  }
 
   // Combien de fois la boite a appele depuis qu'on l'a touchee : de quoi
   // verifier depuis la page que le rappel part bien, sans tendre l'oreille.
@@ -671,6 +708,10 @@ void sonderPot() {
 void setup() {
   Serial.begin(115200); delay(700);
   journal.noter(causeDuDemarrage());
+  noire.ouvrir((uint8_t)esp_reset_reason());
+  // Une mise sous tension laisse n'importe quoi dans la memoire RTC : la trace
+  // ne vaut que si le demarrage est bien un redemarrage logiciel.
+  if (esp_reset_reason() != ESP_RST_SW) trace.marque = 0;
   Serial.printf("demarrage : %s, %u anomalie(s) au journal\n",
                 Journal::nom(journal.cause()), (unsigned)journal.anomalies());
   Serial.printf("\n=== boite a histoires %s ===\n", MARELLEO_VERSION);
@@ -726,6 +767,7 @@ void setup() {
   // chargeur sur une boite eteinte la fait chanter et clignoter pour rien.
   if (batterie.surSecteur() && volume == VOLUME_MIN) modeCharge(false);
 
+  jalon(BoiteNoire::Commandes);
   if (!nfc.begin()) Serial.println("PN532 injoignable");
   else              Serial.println("PN532 pret");
 
@@ -790,7 +832,23 @@ void setup() {
   // Avant le reseau : si on tourne sur une version fraichement gravee qui n'a
   // jamais reussi a se connecter, c'est ici qu'on fait demi-tour.
   maj.begin();
+  // Le depart en douceur. Sur batterie, une boite montee s'est mise a se couper
+  // net une seconde et demie apres l'allumage, quand la radio demarre, et a
+  // recommencer sans fin : cinq demarrages sur cinq, cellule a 3,98 V. La meme
+  // boite, minutes plus tard, a tenu des qu'on a laisse cinq secondes aux
+  // alimentations avant d'allumer la radio, et qu'on s'est connecte a puissance
+  // reduite. La cause exacte n'est pas etablie ; le remede, lui, a ete mesure.
+  // On ne l'impose pas a tout le monde : seul un allumage qui suit une mort
+  // prematuree part ainsi, ce qui suffit a casser la boucle.
+  if (PIN_USB != 255 && !batterie.surSecteur() &&
+      esp_reset_reason() == ESP_RST_POWERON && noire.precedentMortJeune()) {
+    phaseExperience = 1;
+    Serial.println("depart en douceur : le demarrage precedent est mort trop tot");
+    for (uint32_t fin = millis() + 5000; millis() < fin; delay(1000)) { batterie.lire(); jalon(BoiteNoire::Audio); }
+  }
   reseau.begin(effacer);
+  if (phaseExperience == 1) WiFi.setTxPower(WIFI_POWER_8_5dBm);
+  jalon(BoiteNoire::Reseau);
   Lecteur lecteur;
   lecteur.etat      = publierEtat;
   // Commandes venues de la page ou de l'app. Elles passent par la boucle
@@ -829,10 +887,29 @@ void setup() {
 // l'interrupteur de la molette. Tenu, la boite reste alimentee par la batterie
 // meme apres le declic, ce qui lui laisse le temps de sonner. Lache, elle rend
 // la main a l'interrupteur, et s'eteint donc pour de bon s'il est ouvert.
+void jalon(uint8_t etape) {
+  noire.noter(etape, commandes.volume(), commandes.potBrut(), batterie.surSecteur(),
+              (uint16_t)(batterie.volts() * 1000), verrouTenu, phaseExperience);
+}
+
+void noterRedemarrage(const char* raison) {
+  noire.raison(raison);
+  jalon(noire.etape());
+  if (trace.marque != TRACE_VALIDE) { trace = Trace{}; trace.marque = TRACE_VALIDE; }
+  trace.redemarrages++;
+  trace.apresMs    = millis();
+  trace.molette    = commandes.potBrut();
+  trace.niveau     = commandes.volume();
+  trace.secteur    = batterie.surSecteur();
+  trace.millivolts = (uint16_t)(batterie.volts() * 1000);
+  strlcpy(trace.raison, raison, sizeof trace.raison);
+}
+
 void verrou(bool tenu) {
   if (PIN_ARRET == 255) return;
   pinMode(PIN_ARRET, OUTPUT);
   digitalWrite(PIN_ARRET, tenu ? HIGH : LOW);
+  verrouTenu = tenu;
 }
 
 // Le geste d'extinction, entendu. L'amplificateur dort entre deux lectures : on
@@ -854,6 +931,7 @@ void eteindre() {
   adieu();
   if (batterie.surSecteur()) { modeCharge(true); return; }   // ne revient jamais
   Serial.println("extinction : verrou lache");
+  noterRedemarrage("molette au minimum");
   verrou(false);
   delay(2000);
   ESP.restart();
@@ -898,6 +976,7 @@ void modeCharge(bool materielDemarre) {
     // debranchee resterait allumee jusqu'a vider sa cellule.
     if (!batterie.surSecteur()) {
       Serial.println("charge : USB retire, extinction");
+      noterRedemarrage("en charge, cable retire");
       verrou(false);
       delay(2000);        // le temps que l'alimentation tombe
       ESP.restart();      // si elle n'est pas tombee, on repart proprement
@@ -914,6 +993,7 @@ void modeCharge(bool materielDemarre) {
     // comportement devient le meme avec et sans USB. Et ca evite de remonter a
     // la main le WiFi, le mDNS, le serveur et le portail, chacun avec ses pieges.
     Serial.println("charge : reveil");
+    noterRedemarrage("en charge, molette remontee");
     verrou(false);                                        // l'interrupteur reprend la main
     delay(100);
     ESP.restart();
@@ -921,6 +1001,24 @@ void modeCharge(bool materielDemarre) {
 }
 
 void loop() {
+  // La boite noire suit la boucle : a la connexion, puis a 3, 10 et 60 secondes.
+  // Apres quoi elle se tait, pour menager la flash.
+  {
+    static uint8_t rang = 0;
+    static bool connectee = false, pleinePuissance = false;
+    static const uint32_t ECHEANCES[] = {3000, 10000, 60000};
+    const uint32_t m = millis();
+    if (!connectee && reseau.connecte()) { connectee = true; jalon(BoiteNoire::Connectee); }
+    if (rang < 3 && m >= ECHEANCES[rang]) {
+      rang++;
+      jalon(connectee ? BoiteNoire::Connectee : BoiteNoire::Boucle);
+    }
+    // Un depart en douceur retrouve sa pleine portee une fois installe.
+    if (phaseExperience == 1 && m > 35000 && !pleinePuissance) {
+      pleinePuissance = true;
+      WiFi.setTxPower(WIFI_POWER_19_5dBm);
+    }
+  }
   // Avant tout le reste : si la boite doit s'eteindre, rien d'autre n'a de sens.
   //
   // Le verrou est tenu des que la molette touche le bas, et lache une seconde

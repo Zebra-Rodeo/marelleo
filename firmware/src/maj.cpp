@@ -1,6 +1,7 @@
 #include "maj.h"
 #include "distant.h"
 #include "version.h"
+#include "trace.h"
 #include <Preferences.h>
 #include <Update.h>
 #include <esp_ota_ops.h>
@@ -30,6 +31,7 @@ void Maj::begin() {
     nvs.putUChar("essais", 0);
     nvs.end();
     if (precedente && esp_ota_set_boot_partition(precedente) == ESP_OK) {
+      noterRedemarrage("retour a l'ancienne version");
       delay(200);
       ESP.restart();
     }
@@ -193,6 +195,7 @@ void Maj::graver() {
   nvs.putUChar("essais", 1);
   nvs.end();
   Serial.println("maj : gravee, redemarrage");
+  noterRedemarrage("mise a jour installee");
   _active = false;
   delay(500);
   ESP.restart();
