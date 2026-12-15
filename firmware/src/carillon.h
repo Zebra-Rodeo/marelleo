@@ -20,6 +20,8 @@
 
 void carillon(uint8_t bclk, uint8_t lrc, uint8_t dout, uint8_t volume, uint8_t volumeMax);
 void carillonAdieu(uint8_t bclk, uint8_t lrc, uint8_t dout, uint8_t volume, uint8_t volumeMax);
+// Le WiFi vient d'etre oublie. Comme l'accueil, avant Audio::setPinout().
+void carillonEfface(uint8_t bclk, uint8_t lrc, uint8_t dout, uint8_t volume, uint8_t volumeMax);
 
 // Ecrit sur la carte un signal court, une note, que la bibliotheque audio
 // jouera comme n'importe quel fichier. C'est le seul moyen de faire du bruit

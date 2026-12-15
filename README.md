@@ -177,8 +177,8 @@ own, like in a hotel. You pick the home WiFi there, and the box restarts on it.
 
 After that, `http://marelleo.local` from any device on the network.
 
-Button held for three seconds at power-on: the WiFi credentials are erased and
-the box reopens its portal. That is the way out for a box that moves house, or
+Button held for three seconds at power-on: the WiFi credentials are erased, the
+box confirms with four rising notes and reopens its portal. That is the way out for a box that moves house, or
 that you give away.
 
 ### Updates

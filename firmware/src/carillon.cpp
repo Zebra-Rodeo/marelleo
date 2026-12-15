@@ -18,6 +18,11 @@ namespace {
   // rien a expliquer a personne.
   const Note ADIEU[] = {{880.00f, 110}, {587.33f, 190}};
 
+  // Quatre notes qui montent : le WiFi vient d'etre oublie. Rien a voir avec
+  // les deux autres, pour qu'on sache sans regarder que le geste a pris, sur
+  // une boite montee dont on ne voit pas la LED.
+  const Note EFFACE[] = {{587.33f, 90}, {739.99f, 90}, {880.00f, 90}, {1174.66f, 220}};
+
   // Les bords d'une note doivent monter et descendre : un signal qui demarre a
   // pleine amplitude claque dans le haut-parleur.
   float enveloppe(uint32_t n, uint32_t total) {
@@ -176,6 +181,10 @@ bool ecrireRappel(fs::FS& fs, const char* chemin) {
 
 void carillon(uint8_t bclk, uint8_t lrc, uint8_t dout, uint8_t volume, uint8_t volumeMax) {
   jouer(BONJOUR, sizeof BONJOUR / sizeof *BONJOUR, bclk, lrc, dout, volume, volumeMax);
+}
+
+void carillonEfface(uint8_t bclk, uint8_t lrc, uint8_t dout, uint8_t volume, uint8_t volumeMax) {
+  jouer(EFFACE, sizeof EFFACE / sizeof *EFFACE, bclk, lrc, dout, volume, volumeMax);
 }
 
 void carillonAdieu(uint8_t bclk, uint8_t lrc, uint8_t dout, uint8_t volume, uint8_t volumeMax) {

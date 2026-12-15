@@ -677,6 +677,12 @@ void setup() {
   sonderPot();   // toujours : deux liaisons coupees ont deja ete trouvees ainsi
   pinMode(PIN_AMP_SD, OUTPUT); digitalWrite(PIN_AMP_SD, LOW);
 
+  // Le bouton se lit ici, au plus tot : c'est « tenu a l'allumage » qu'on veut
+  // savoir, et la suite, carte SD, lecteur NFC, peut prendre deux secondes.
+  pinMode(PIN_BOUTON, INPUT_PULLUP);
+  delay(5);
+  const bool boutonAuDepart = digitalRead(PIN_BOUTON) == LOW;
+
   if (!monterStockage()) {
     Serial.println("stockage : aucun systeme de fichiers");
   } else if (contenuSurSD) {
@@ -731,7 +737,35 @@ void setup() {
   // dessus.
   extinction.demarrer(volume, esp_reset_reason() == ESP_RST_SW && adieuMarque == ADIEU_DIT);
   adieuMarque = extinction.adieuDit() ? ADIEU_DIT : 0;
-  if (extinction.doitSaluer()) {
+
+  // Bouton tenu trois secondes a l'allumage : on oublie le WiFi et la boite
+  // rouvre son portail de configuration.
+  //
+  // Les trois secondes se comptent depuis l'allumage. Avant, elles partaient
+  // d'ici, deux secondes plus tard : il fallait en realite tenir cinq secondes,
+  // personne ne le faisait, et le geste ne prenait jamais. Un bouton enfonce
+  // seulement maintenant, et pas des l'allumage, doit en revanche faire ses
+  // trois secondes entieres : on n'efface pas sur un effleurement.
+  //
+  // La reponse est un son, quatre notes montantes a la place de l'accueil : sur
+  // une boite montee on ne voit pas la LED. Elle passe quand meme au bleu
+  // pendant l'attente, puis au blanc.
+  bool effacer = false;
+  if (digitalRead(PIN_BOUTON) == LOW) {
+    led(0, 0, 30);
+    const uint32_t echeance = boutonAuDepart ? 3000 : millis() + 3000;
+    while (digitalRead(PIN_BOUTON) == LOW && millis() < echeance) delay(20);
+    effacer = digitalRead(PIN_BOUTON) == LOW;
+    led(effacer ? 20 : 0, effacer ? 20 : 0, effacer ? 20 : 0);
+  }
+  if (effacer) {
+    Serial.println("bouton tenu a l'allumage : le WiFi va etre oublie");
+    // Assez fort pour etre entendu meme molette au minimum.
+    const uint8_t fort = volume > VOLUME_MAX / 2 ? volume : VOLUME_MAX / 2;
+    digitalWrite(PIN_AMP_SD, HIGH);
+    carillonEfface(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DOUT, fort, VOLUME_MAX);
+    digitalWrite(PIN_AMP_SD, LOW);
+  } else if (extinction.doitSaluer()) {
     digitalWrite(PIN_AMP_SD, HIGH);
     carillon(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DOUT, volume, VOLUME_MAX);
     digitalWrite(PIN_AMP_SD, LOW);
@@ -753,18 +787,6 @@ void setup() {
   resultatsAudio = xQueueCreate(6, sizeof(ResultatAudio));
   xTaskCreatePinnedToCore(tacheAudio, "audio", 8192, nullptr, 4, nullptr, 1);
 
-  // Bouton maintenu trois secondes a l'allumage : on efface les identifiants
-  // WiFi pour revenir au portail de configuration. La LED passe au bleu pendant
-  // l'attente, et au blanc quand l'effacement est confirme.
-  bool effacer = false;
-  pinMode(PIN_BOUTON, INPUT_PULLUP);
-  if (digitalRead(PIN_BOUTON) == LOW) {
-    led(0, 0, 30);
-    uint32_t debut = millis();
-    while (digitalRead(PIN_BOUTON) == LOW && millis() - debut < 3000) delay(20);
-    effacer = millis() - debut >= 3000;
-    led(effacer ? 20 : 0, effacer ? 20 : 0, effacer ? 20 : 0);
-  }
   // Avant le reseau : si on tourne sur une version fraichement gravee qui n'a
   // jamais reussi a se connecter, c'est ici qu'on fait demi-tour.
   maj.begin();
