@@ -8,7 +8,7 @@ Three parts, PLA, printed on a Bambu Lab A1.
 |---|---|---|
 | `marelleo-corps.stl` | 120 × 120 × 80 mm | open face up, no supports |
 | `marelleo-base.stl` | 120 × 120 × 29 mm | flat |
-| `marelleo-molette.stl` | 24 × 24 × 12 mm | flat, 100 % infill |
+| `marelleo-molette.stl` | 24 × 24 × 13 mm | flat, 100 % infill |
 
 0.4 mm nozzle, 0.2 mm layers, three walls, 15 % infill.
 

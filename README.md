@@ -99,7 +99,7 @@ Three parts in [`boitier/`](boitier/), to print in PLA:
 |---|---|---|
 | `marelleo-corps.stl` | 120 × 120 × 80 mm | the cube, raised name and engraved landing circle |
 | `marelleo-base.stl` | 120 × 120 × 29 mm | the bottom, which carries the board and the battery |
-| `marelleo-molette.stl` | 24 × 24 × 12 mm | the volume knob |
+| `marelleo-molette.stl` | 24 × 24 × 13 mm | the volume knob |
 
 Printed on a Bambu Lab A1, 0.4 nozzle, 0.2 layers, three walls, 15 % infill.
 The body goes on the plate open face up: no supports needed.

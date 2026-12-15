@@ -101,7 +101,7 @@ Trois pièces dans [`boitier/`](boitier/), à imprimer en PLA :
 |---|---|---|
 | `marelleo-corps.stl` | 120 × 120 × 80 mm | le cube, nom en relief et cercle de pose gravé |
 | `marelleo-base.stl` | 120 × 120 × 29 mm | le fond, qui porte la carte et la batterie |
-| `marelleo-molette.stl` | 24 × 24 × 12 mm | le bouton de volume |
+| `marelleo-molette.stl` | 24 × 24 × 13 mm | le bouton de volume |
 
 Imprimé sur une Bambu Lab A1, buse 0,4, couches de 0,2, trois parois, 15 % de
 remplissage. Le corps se pose sur le plateau face ouverte vers le haut : aucun
