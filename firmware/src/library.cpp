@@ -48,6 +48,7 @@ bool Library::charger(fs::FS& fs, const char* chemin) {
 
   _volume = doc["volume"] | 13;
   _poseRequise = doc["pose_requise"] | false;
+  _volumeMax = doc["volume_max"] | 21;
   if (_volume > 21) _volume = 21;
 
   for (JsonPairConst kv : doc["figurines"].as<JsonObjectConst>()) {
@@ -73,6 +74,7 @@ bool Library::sauver(fs::FS& fs, const char* chemin) {
   doc["version"] = 1;
   doc["volume"]  = _volume;
   doc["pose_requise"] = _poseRequise;
+  doc["volume_max"] = _volumeMax;
   JsonObject figurines = doc["figurines"].to<JsonObject>();
   for (const auto& [uid, fig] : _figurines) ecrireFigurine(figurines[uid].to<JsonObject>(), fig);
   if (_aDefaut) ecrireFigurine(doc["defaut"].to<JsonObject>(), _defaut);

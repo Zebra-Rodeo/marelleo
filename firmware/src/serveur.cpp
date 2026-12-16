@@ -6,6 +6,7 @@
 #include "distant.h"
 #include "maj.h"
 #include "portail.h"
+#include "volume.h"
 #include "page.h"
 #include "version.h"
 
@@ -570,8 +571,14 @@ void Serveur::reglages() {
     Serial.printf("reglages : figurine posee %s\n",
                   _biblio->poseRequise() ? "exigee" : "non exigee");
   }
+  if (srv.hasArg("volume_max")) {
+    _biblio->volumeMax(bornerPlafond((uint8_t)srv.arg("volume_max").toInt(), 21));
+    if (!_biblio->sauver(*_contenu)) { refuser(500, _biblio->erreur()); return; }
+    Serial.printf("reglages : volume maximum %u sur 21\n", (unsigned)_biblio->volumeMax());
+  }
   JsonDocument d;
   d["poseRequise"] = _biblio->poseRequise();
+  d["volumeMax"] = _biblio->volumeMax();
   repondre(d);
 }
 

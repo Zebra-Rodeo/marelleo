@@ -96,3 +96,11 @@ struct FauxSerie {
   void print(const char* s) { journal += s; }
 };
 inline FauxSerie Serial;
+
+// La memoire programme : sur l'ordinateur, c'est de la memoire comme une autre.
+#ifndef PROGMEM
+#define PROGMEM
+#endif
+#ifndef pgm_read_byte
+#define pgm_read_byte(p) (*(const uint8_t*)(p))
+#endif

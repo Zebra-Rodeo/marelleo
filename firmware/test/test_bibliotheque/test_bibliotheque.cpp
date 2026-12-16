@@ -153,8 +153,19 @@ void test_carte_qui_refuse_le_renommage_ne_perd_rien() {
   TEST_ASSERT_EQUAL(3, relue.nombre());
 }
 
+void test_le_volume_maximum_survit_a_un_redemarrage() {
+  Library b; b.charger(carte);
+  TEST_ASSERT_EQUAL(21, b.volumeMax());        // par defaut, rien n'est bride
+  b.volumeMax(12);
+  TEST_ASSERT_TRUE(b.sauver(carte));
+  Library apres;
+  TEST_ASSERT_TRUE(apres.charger(carte));
+  TEST_ASSERT_EQUAL(12, apres.volumeMax());
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_le_volume_maximum_survit_a_un_redemarrage);
   RUN_TEST(test_lecture_d_un_fichier_complet);
   RUN_TEST(test_figurine_inconnue_et_defaut);
   RUN_TEST(test_volume_borne);

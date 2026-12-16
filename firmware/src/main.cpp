@@ -22,6 +22,8 @@
 #include "journal.h"
 #include "trace.h"
 #include "boitenoire.h"
+#include "volume.h"
+#include <ArduinoJson.h>
 #include <WiFi.h>
 #include "maj.h"
 #include "rappel.h"
@@ -196,6 +198,11 @@ uint8_t  absences = 0;
 uint32_t derniereScrutation = 0;
 uint8_t  volume = 0;     // toujours dicte par la position du potentiometre
 
+// Ce qu'on joue vraiment : la position de la molette, ramenee sous le volume
+// maximum choisi par les parents. `volume` reste la position brute, c'est elle
+// qui decide de l'extinction.
+uint8_t son() { return plafonner(volume, VOLUME_MIN, VOLUME_MAX, biblio.volumeMax()); }
+
 String enHex(const uint8_t* uid, uint8_t len) {
   char b[16] = {0};
   for (uint8_t i = 0; i < len && i < 7; i++) sprintf(b + i * 2, "%02X", uid[i]);
@@ -219,6 +226,7 @@ enum class Demande  : uint8_t { Ouvrir, Arreter, Pause, Reprise, Volume, Rappel 
 struct OrdreAudio {
   Demande  quoi;
   uint8_t  valeur;
+  uint32_t secondes;    // ou reprendre dans un fichier, zero pour le debut
   uint32_t numero;      // voir plus bas : les ouvertures perimees se jettent
   char     piste[256];  // une adresse de flux est bien plus longue qu'un chemin
 };
@@ -237,10 +245,15 @@ struct ResultatAudio { uint32_t numero; bool ouverte; };
 QueueHandle_t ordresAudio = nullptr;
 QueueHandle_t resultatsAudio = nullptr;
 
-void poster(Demande quoi, const String& piste = String(), uint8_t valeur = 0) {
+// Ou en est le fichier ouvert, en secondes : tenu a jour par la tache audio, lu
+// par la pointeuse pour retenir ou reprendre.
+std::atomic<uint32_t> positionLue{0};
+
+void poster(Demande quoi, const String& piste = String(), uint8_t valeur = 0, uint32_t secondes = 0) {
   OrdreAudio o{};
   o.quoi = quoi;
   o.valeur = valeur;
+  o.secondes = secondes;
   o.numero = numeroOuverture.load();
   strlcpy(o.piste, piste.c_str(), sizeof o.piste);
   if (ordresAudio) xQueueSend(ordresAudio, &o, pdMS_TO_TICKS(50));
@@ -256,10 +269,11 @@ void attendreAudio(uint32_t limite = 3000) {
 
 // La pointeuse parle a la tache audio par cette porte, et par elle seule.
 struct SortiesBoite : SortiesAudio {
-  void ouvrir(const String& piste, uint32_t numero) override {
+  void ouvrir(const String& piste, uint32_t numero, uint32_t depuisSecondes) override {
     numeroOuverture = numero;
-    poster(Demande::Ouvrir, piste);
+    poster(Demande::Ouvrir, piste, 0, depuisSecondes);
   }
+  uint32_t position() override { return positionLue.load(); }
   void arreter(uint32_t numero) override {
     numeroOuverture = numero;
     poster(Demande::Arreter);
@@ -273,6 +287,8 @@ struct SortiesBoite : SortiesAudio {
 } sorties;
 
 Pointeuse pointeuse(biblio, sorties);
+void chargerReprises();   // definies plus bas, avec l'extinction
+void ecrireReprises();
 
 // Une seule ecriture ratee condamne toutes les suivantes : la reponse corrompue
 // a SEND_STATUS desynchronise le pilote et la carte, et rien ne les resynchronise
@@ -297,6 +313,8 @@ bool reparerStockage() {
 
 constexpr const char* CHEMIN_SIGNAL = "/systeme/chargement.wav";
 constexpr const char* CHEMIN_RAPPEL = "/systeme/rappel.wav";
+constexpr const char* CHEMIN_REPRISES = "/systeme/reprises.json";
+constexpr uint8_t BATTERIE_BASSE = 15;   // pour cent : en dessous, la boite previent a l'allumage
 
 // Ouvrir un direct prend une a trois secondes, pendant lesquelles la boite est
 // silencieuse. Un enfant de deux ans en conclut qu'elle est cassee et repose sa
@@ -307,7 +325,7 @@ void signalerChargement() {
   if (!contenu || !contenu->exists(CHEMIN_SIGNAL)) return;
   if (!audio.connecttoFS(*contenu, CHEMIN_SIGNAL)) return;
   const uint32_t debut = millis();
-  while (!finDePiste.load() && millis() - debut < 1200) { audio.loop(); vTaskDelay(1); }
+  while (!finDePiste.load() && millis() - debut < 1800) { audio.loop(); vTaskDelay(1); }
   finDePiste = false;   // c'etait la fin du signal, pas celle d'une histoire
 }
 
@@ -343,7 +361,11 @@ void executerOrdre(const OrdreAudio& o) {
         if (!reseau.connecte()) { Serial.println("  flux : pas de reseau"); ouvert = false; }
         else { signalerChargement(); ouvert = audio.connecttohost(piste.c_str()); }
       } else {
-        ouvert = contenu && audio.connecttoFS(*contenu, piste.c_str());
+        // La bibliotheque audio sait partir d'un instant donne : c'est ainsi
+        // qu'une figurine reprend ou on l'avait laissee.
+        positionLue = o.secondes;
+        ouvert = contenu && audio.connecttoFS(*contenu, piste.c_str(),
+                                              o.secondes ? (int32_t)o.secondes : -1);
       }
       // Ouvrir une radio prend des secondes : on a pu arreter, ou badger autre
       // chose, pendant ce temps. Ce qui vient de s'ouvrir n'interesse alors
@@ -372,7 +394,7 @@ void executerOrdre(const OrdreAudio& o) {
       digitalWrite(PIN_AMP_SD, HIGH);
       if (audio.connecttoFS(*contenu, CHEMIN_RAPPEL)) {
         const uint32_t debut = millis();
-        while (!finDePiste.load() && millis() - debut < 3000) { audio.loop(); vTaskDelay(1); }
+        while (!finDePiste.load() && millis() - debut < 4500) { audio.loop(); vTaskDelay(1); }
         finDePiste = false;
       }
       digitalWrite(PIN_AMP_SD, LOW);
@@ -420,6 +442,11 @@ void tacheAudio(void*) {
   for (;;) {
     if (xQueueReceive(ordresAudio, &o, 0) == pdTRUE) executerOrdre(o);
     audio.loop();
+    // La position ne se lit que pendant qu'un fichier tourne : en pause elle
+    // garde sa derniere valeur, et apres un rappel qui a ferme le fichier en
+    // pause c'est la position notee a ce moment qui fait foi.
+    if (lectureAttendue)           positionLue = audio.getAudioCurrentTime();
+    else if (repriseSecondes >= 0) positionLue = (uint32_t)repriseSecondes;
     // Une fin de piste arrete aussi la bibliotheque : ce n'est un silence que si
     // elle s'est arretee sans le dire. Le test suit immediatement loop(), sans
     // point de relache, et cette tache est prioritaire sur la boucle principale :
@@ -626,6 +653,7 @@ void publierEtat(JsonDocument& d) {
   d["rappels"] = rappel.faits();
 
   d["poseRequise"] = biblio.poseRequise();
+  d["volumeMax"] = biblio.volumeMax();
   d["molette"]  = commandes.potBrut();   // brut, pour regler les seuils de veille
   d["stockage"] = contenuSurSD ? "carte SD" : "mémoire flash";
   d["reseau"]   = reseau.description();
@@ -669,7 +697,7 @@ void surCommande(Evenement e) {
     case Evenement::Volume:
       reveillerRappel();   // une main sur la molette, c'est quelqu'un dans la piece
       volume = commandes.volume();
-      poster(Demande::Volume, String(), volume);
+      poster(Demande::Volume, String(), son());
       // La valeur brute reste affichee : c'est elle qui sert a caler ADC_BAS et
       // ADC_HAUT dans commandes.cpp, en butee basse puis en butee haute.
       Serial.printf("volume %u  [%u-%u]  brut %u\n",
@@ -746,6 +774,7 @@ void setup() {
       if (!contenu->exists("/library.json") && biblio.sauver(*contenu))
         Serial.println("bibliotheque : fichier vide cree, a remplir par la page de configuration");
     }
+    chargerReprises();
   }
 
   commandes.begin(PIN_POT, PIN_BOUTON, VOLUME_MIN, VOLUME_MAX);
@@ -809,7 +838,15 @@ void setup() {
     digitalWrite(PIN_AMP_SD, LOW);
   } else if (extinction.doitSaluer()) {
     digitalWrite(PIN_AMP_SD, HIGH);
-    carillon(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DOUT, volume, VOLUME_MAX);
+    carillon(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DOUT, son(), VOLUME_MAX);
+    // Batterie presque vide : on le dit tout de suite, plutot que de laisser
+    // la boite s'eteindre au milieu de l'histoire. La mesure est faite a vide,
+    // donc plutot optimiste : en dessous du seuil, il reste vraiment peu.
+    if (batterie.chargeConnue() && batterie.pourcent() <= BATTERIE_BASSE) {
+      Serial.printf("batterie basse : %u %%\n", (unsigned)batterie.pourcent());
+      delay(350);
+      carillonBatterie(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DOUT, son(), VOLUME_MAX);
+    }
     digitalWrite(PIN_AMP_SD, LOW);
   }
 
@@ -820,7 +857,7 @@ void setup() {
     else if (m.e == Audio::evt_info && m.msg) Serial.printf("audio : %s\n", m.msg);
   };
   audio.setPinout(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DOUT);
-  audio.setVolume(volume);
+  audio.setVolume(son());
   if (contenu && !ecrireSignal(*contenu, CHEMIN_SIGNAL))
     Serial.println("signal de chargement : ecriture impossible");
   if (contenu && !ecrireRappel(*contenu, CHEMIN_RAPPEL))
@@ -914,11 +951,56 @@ void verrou(bool tenu) {
 
 // Le geste d'extinction, entendu. L'amplificateur dort entre deux lectures : on
 // le reveille le temps de la phrase, sinon elle part dans le vide.
+// Les reprises vivent sur la carte, a cote des sons du systeme, pour survivre a
+// l'extinction : c'est le lendemain qu'on veut retrouver l'histoire. Un fichier
+// tronque par une coupure se lit comme « aucune reprise », ce qui est sans
+// gravite : on ecrit a cote puis on renomme quand meme, pour ne pas perdre les
+// autres figurines.
+void chargerReprises() {
+  if (!contenu) return;
+  File f = contenu->open(CHEMIN_REPRISES, "r");
+  if (!f) return;
+  JsonDocument d;
+  const bool lu = !deserializeJson(d, f);
+  f.close();
+  if (!lu) return;
+  std::vector<Reprise> liste;
+  for (JsonObjectConst o : d["reprises"].as<JsonArrayConst>()) {
+    Reprise r;
+    r.uid      = o["uid"] | "";
+    r.piste    = o["piste"] | 0;
+    r.secondes = o["secondes"] | 0;
+    r.chemin   = o["chemin"] | "";
+    if (r.uid.length() && r.chemin.length()) liste.push_back(r);
+  }
+  pointeuse.chargerReprises(liste);
+  Serial.printf("reprises : %u figurine(s) a reprendre\n", (unsigned)liste.size());
+}
+
+void ecrireReprises() {
+  if (!contenu || !pointeuse.reprisesAEcrire()) return;
+  JsonDocument d;
+  JsonArray a = d["reprises"].to<JsonArray>();
+  for (const Reprise& r : pointeuse.reprises()) {
+    JsonObject o = a.add<JsonObject>();
+    o["uid"] = r.uid; o["piste"] = r.piste; o["secondes"] = r.secondes; o["chemin"] = r.chemin;
+  }
+  const String tmp = String(CHEMIN_REPRISES) + ".tmp";
+  File f = contenu->open(tmp, "w");
+  if (!f) return;
+  const bool ecrit = serializeJson(d, f) > 0;
+  f.close();
+  if (!ecrit) { contenu->remove(tmp); return; }
+  contenu->remove(CHEMIN_REPRISES);
+  contenu->rename(tmp, CHEMIN_REPRISES);
+}
+
 void adieu() {
   if (pointeuse.lecture() != Lecture::Arret) pointeuse.arreter("extinction");
+  ecrireReprises();     // maintenant : apres le carillon, le courant peut tomber
   attendreAudio();      // le carillon prend le bus, la tache doit en avoir fini
   digitalWrite(PIN_AMP_SD, HIGH);
-  carillonAdieu(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DOUT, commandes.volume(), VOLUME_MAX);
+  carillonAdieu(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DOUT, son(), VOLUME_MAX);
   digitalWrite(PIN_AMP_SD, LOW);
 }
 
@@ -945,6 +1027,7 @@ void modeCharge(bool materielDemarre) {
   // qu'on lui ait parle. Il n'y a donc rien a eteindre.
   if (materielDemarre) {
     if (pointeuse.lecture() != Lecture::Arret) pointeuse.arreter("mise en veille");
+    ecrireReprises();
     // Le lecteur NFC ne sert a rien ici et consomme une dizaine de milliamperes
     // au repos. On l'endort. Sa LED, elle, restera probablement allumee : sur
     // ces modules elle est cablee sur l'alimentation, que la carte ne peut pas
@@ -1061,6 +1144,21 @@ void loop() {
     pointeuse.resultatOuverture(r.numero, r.ouverte, millis());
   pointeuse.suivre(finDePiste, fluxMuet, millis());
   rappelerSiOubliee();
+
+  // Les reprises : la position se rafraichit toutes les trente secondes pendant
+  // la lecture, pour une boite dont la batterie tomberait sans prevenir, et
+  // tout changement s'ecrit sur la carte.
+  {
+    static uint32_t dernierRafraichi = 0;
+    if (millis() - dernierRafraichi >= 30000) { dernierRafraichi = millis(); pointeuse.rafraichirReprise(); }
+    ecrireReprises();
+    // Le volume maximum vient d'etre change depuis la page : on l'applique.
+    static uint8_t plafondApplique = 255;
+    if (plafondApplique != biblio.volumeMax()) {
+      plafondApplique = biblio.volumeMax();
+      poster(Demande::Volume, String(), son());
+    }
+  }
   lireCommandeSerie();
 
   Evenement e = commandes.lire();

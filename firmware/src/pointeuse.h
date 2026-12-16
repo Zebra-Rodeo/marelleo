@@ -27,7 +27,10 @@ struct SortiesAudio {
   // Chaque ouverture porte un numero, et arreter() en porte un aussi : tout ce
   // qui revient d'une ouverture plus ancienne que le dernier numero annonce est
   // perime et doit etre jete, par la tache comme par la pointeuse.
-  virtual void ouvrir(const String& piste, uint32_t numero) = 0;
+  // depuisSecondes : ou reprendre dans un fichier, zero pour le debut.
+  virtual void ouvrir(const String& piste, uint32_t numero, uint32_t depuisSecondes) = 0;
+  // Ou en est le fichier ouvert, en secondes. Sert a retenir ou reprendre.
+  virtual uint32_t position() = 0;
   virtual void arreter(uint32_t numero) = 0;
   virtual void pause() = 0;
   virtual void reprise() = 0;
@@ -36,8 +39,25 @@ struct SortiesAudio {
   virtual ~SortiesAudio() = default;
 };
 
+// Ou une figurine en etait quand on l'a quittee : la reposer demain reprend la,
+// au lieu de recommencer une histoire de quarante minutes par son debut.
+struct Reprise {
+  String   uid;
+  uint16_t piste = 0;      // index dans la liste
+  uint32_t secondes = 0;
+  String   chemin;         // de cette piste : si la liste a change, on ne reprend pas
+};
+
 class Pointeuse {
 public:
+  // En dessous de dix secondes sur la premiere piste, il n'y a rien a reprendre.
+  static constexpr uint32_t REPRISE_MIN_S = 10;
+  // On reprend un peu avant : le temps de retrouver le fil de la phrase.
+  static constexpr uint32_t REPRISE_RECUL_S = 3;
+  // Juste apres une ouverture, la position lue n'est pas encore fiable.
+  static constexpr uint32_t REPRISE_FIABLE_MS = 5000;
+  static constexpr size_t   REPRISES_MAX = 24;
+
   // Un direct ne se termine pas, il tombe. On le rattrape, mais une adresse
   // morte ne doit pas faire tourner la boite en rond : cinq reprises, et on
   // passe a la suite. Un flux qui a tenu ses trente secondes a fait ses
@@ -64,7 +84,9 @@ public:
   bool lancerOuReprendre();          // appui court hors lecture, ou bouton de la page
   void mettreEnPause();
   bool pisteSuivante();              // appui long : reboucle, parce que c'est volontaire
-  void arreter(const char* raison);
+  // noter : retenir ou l'on en etait, pour y revenir. Faux quand la liste est
+  // finie ou qu'elle vient de changer.
+  void arreter(const char* raison, bool noter = true);
   void jouerLibre(const String& piste);   // sans figurine, outil de developpement
   bool commander(const String& action, const String& uid, String& erreur);
   void surModification(const String& uid);
@@ -76,6 +98,15 @@ public:
   // une fin de piste annoncee, ou une lecture qui s'est tue sans rien dire.
   // Ils ne sont consommes qu'en lecture, voir le commentaire dans le .cpp.
   void suivre(std::atomic<bool>& finDePiste, std::atomic<bool>& silence, uint32_t maintenant);
+
+  // --- les reprises
+  // A appeler de temps en temps pendant la lecture : une boite dont la batterie
+  // tombe ne previent pas.
+  void rafraichirReprise() { if (_lecture == Lecture::Joue) noterReprise(); }
+  const std::vector<Reprise>& reprises() const { return _reprises; }
+  void chargerReprises(const std::vector<Reprise>& r) { _reprises = r; _reprisesSales = false; }
+  // Vrai une fois apres chaque changement : c'est le moment de les ecrire.
+  bool reprisesAEcrire() { bool s = _reprisesSales; _reprisesSales = false; return s; }
 
   // --- ce qu'on peut lui demander
   Lecture       lecture() const        { return _lecture; }
@@ -89,7 +120,10 @@ public:
 private:
   void preparerOrdre(const Figurine& f);
   void jouerDepuis(const Figurine& f, size_t depart);
-  void demanderOuverture(const String& piste, bool reprise = false);
+  void demanderOuverture(const String& piste, bool reprise = false, uint32_t depuisSecondes = 0);
+  void lancer(const Figurine& f);   // depuis la reprise s'il y en a une, sinon du debut
+  void noterReprise();
+  void oublierReprise(const String& uid);
   void reprendre();
   const Figurine* chargee() const {
     return _uidCharge.length() ? _biblio.pour(_uidCharge) : nullptr;
@@ -118,4 +152,9 @@ private:
   bool     _enReprise = false;        // l'ouverture en cours rattrape un flux
   bool     _repriseEnAttente = false; // une reprise a echoue, la suivante attend
   uint32_t _repriseA = 0;
+
+  std::vector<Reprise> _reprises;
+  bool     _reprisesSales = false;
+  uint32_t _departSecondes = 0;   // pour la prochaine ouverture seulement
+  uint32_t _ouvertDepuis = 0;
 };

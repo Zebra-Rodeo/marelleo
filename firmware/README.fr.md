@@ -45,7 +45,9 @@ une ligne sur la console. Les deux pieges sont expliques dans
 | `maj.cpp` | la mise a jour par le reseau, avec retour arriere |
 | `pn532_hsu.cpp` | le lecteur NFC en liaison serie |
 | `batterie.cpp` | la tension, traduite en une jauge qui ne remonte pas |
-| `carillon.cpp` | les deux notes, fabriquees echantillon par echantillon, et l'appel de la boite oubliee |
+| `carillon.cpp` | les sons de la boite : accueil, au revoir, WiFi oublie, batterie basse, chargement, boite oubliee |
+| `sons.h`, `adpcm.h` | ces sons, compresses dans le micrologiciel, et leur decodeur ; `sons.h` est fabrique par `tools/fabriquer-sons.py` a partir du dossier `sons/` |
+| `volume.h` | le volume maximum choisi par les parents |
 | `pointeuse.cpp` | l'etat de lecture : quelle figurine, quelle piste, pause, reprise des flux |
 | `extinction.h`, `rappel.h`, `journal.h` | l'extinction a la molette, l'appel de la boite oubliee, le journal des demarrages |
 

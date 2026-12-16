@@ -14,7 +14,8 @@ const char* Pointeuse::nomLecture() const {
 // son resultat apres l'arret : la boite repassait « en lecture », la tache
 // executait ensuite l'ordre d'arret, et l'etat restait sur « joue » devant un
 // silence que plus rien ne surveillait.
-void Pointeuse::arreter(const char* raison) {
+void Pointeuse::arreter(const char* raison, bool noter) {
+  if (noter) noterReprise();   // avant d'oublier ce qui jouait
   _numero++;
   _s.arreter(_numero);
   _s.ampli(false);
@@ -26,14 +27,72 @@ void Pointeuse::arreter(const char* raison) {
 
 // Demande l'ouverture d'une piste. Rend la main tout de suite : c'est
 // resultatOuverture() qui apprendra si elle s'est ouverte.
-void Pointeuse::demanderOuverture(const String& piste, bool reprise) {
+void Pointeuse::demanderOuverture(const String& piste, bool reprise, uint32_t depuisSecondes) {
   _s.ampli(true);
   _pisteDemandee = piste;
   _enReprise = reprise;
   _repriseEnAttente = false;
   _numero++;
   _lecture = Lecture::Chargement;
-  _s.ouvrir(piste, _numero);
+  _s.ouvrir(piste, _numero, depuisSecondes);
+}
+
+// Retient ou en est la figurine chargee. Une adresse suivie en direct n'a pas
+// de position, et une histoire a peine commencee n'a rien a reprendre.
+void Pointeuse::noterReprise() {
+  if (!_uidCharge.length()) return;
+  if (_lecture != Lecture::Joue && _lecture != Lecture::Pause) return;
+  if (!_fichierOuvert.length() || estUnFlux(_fichierOuvert)) return;
+  // Tout de suite apres une ouverture, le lecteur annonce encore zero, meme
+  // s'il vient de reprendre a la vingtieme minute. Poser une figurine puis une
+  // autre dans la foulee effacait la reprise de la premiere.
+  if (millis() - _ouvertDepuis < REPRISE_FIABLE_MS) return;
+
+  const uint32_t secondes = _s.position();
+  if (_pisteCourante == 0 && secondes < REPRISE_MIN_S) { oublierReprise(_uidCharge); return; }
+
+  for (Reprise& r : _reprises) {
+    if (r.uid != _uidCharge) continue;
+    if (r.piste == _pisteCourante && r.secondes == secondes && r.chemin == _fichierOuvert) return;
+    r.piste = (uint16_t)_pisteCourante; r.secondes = secondes; r.chemin = _fichierOuvert;
+    _reprisesSales = true;
+    return;
+  }
+  if (_reprises.size() >= REPRISES_MAX) _reprises.erase(_reprises.begin());   // la plus ancienne
+  Reprise r;
+  r.uid = _uidCharge; r.piste = (uint16_t)_pisteCourante; r.secondes = secondes; r.chemin = _fichierOuvert;
+  _reprises.push_back(r);
+  _reprisesSales = true;
+}
+
+void Pointeuse::oublierReprise(const String& uid) {
+  for (size_t i = 0; i < _reprises.size(); i++) {
+    if (_reprises[i].uid != uid) continue;
+    _reprises.erase(_reprises.begin() + i);
+    _reprisesSales = true;
+    return;
+  }
+}
+
+// Lance la figurine chargee : la ou on l'avait laissee si on s'en souvient et
+// que la piste est toujours la meme, depuis le debut sinon.
+void Pointeuse::lancer(const Figurine& f) {
+  preparerOrdre(f);
+  for (const Reprise& r : _reprises) {
+    if (r.uid != _uidCharge) continue;
+    if (r.piste >= f.pistes.size() || f.pistes[r.piste] != r.chemin || estUnFlux(r.chemin)) break;
+    size_t p = 0;
+    while (p < _ordre.size() && _ordre[p] != r.piste) p++;
+    if (p >= _ordre.size()) break;
+    // En lecture aleatoire, la piste reprise passe en tete du nouveau desordre :
+    // toutes les autres suivront.
+    if (f.aleatoire) { std::swap(_ordre[0], _ordre[p]); p = 0; }
+    _departSecondes = r.secondes > REPRISE_RECUL_S ? r.secondes - REPRISE_RECUL_S : 0;
+    Serial.printf("  reprise a %u s\n", (unsigned)_departSecondes);
+    jouerDepuis(f, p);
+    return;
+  }
+  jouerDepuis(f, 0);
 }
 
 // A appeler chaque fois qu'une figurine est chargee, ou rechargee apres une
@@ -62,10 +121,15 @@ void Pointeuse::jouerDepuis(const Figurine& f, size_t depart) {
                   f.aleatoire ? " melange" : "", f.pistes[i].c_str());
     _essai = p;
     _reprisesFlux = 0;         // piste neuve : le compteur de reprises repart
-    demanderOuverture(f.pistes[i]);
+    const uint32_t depuis = _departSecondes;
+    _departSecondes = 0;       // ne vaut que pour cette ouverture
+    demanderOuverture(f.pistes[i], false, depuis);
     return;
   }
-  arreter("fin de la liste");
+  // Une liste ecoutee jusqu'au bout n'a plus rien a reprendre.
+  _departSecondes = 0;
+  oublierReprise(_uidCharge);
+  arreter("fin de la liste", false);
 }
 
 // La tache a repondu : la piste joue, ou elle est illisible et on passe a la
@@ -84,6 +148,7 @@ void Pointeuse::resultatOuverture(uint32_t numero, bool ouverte, uint32_t mainte
     _lecture = Lecture::Joue;
     _fichierOuvert = _pisteDemandee;
     _enReprise = false;
+    _ouvertDepuis = maintenant;
     if (estUnFlux(_fichierOuvert)) _debutFlux = maintenant;
     return;
   }
@@ -103,7 +168,7 @@ void Pointeuse::resultatOuverture(uint32_t numero, bool ouverte, uint32_t mainte
   Serial.println("  illisible, piste suivante");
   const Figurine* f = chargee();
   if (f && _essai + 1 < _ordre.size()) jouerDepuis(*f, _essai + 1);
-  else                                 arreter("fin de la liste");
+  else { oublierReprise(_uidCharge);   arreter("fin de la liste", false); }
 }
 
 // Un direct ne se met pas en pause. Mettre en pause un flux laisse la connexion
@@ -117,6 +182,7 @@ void Pointeuse::mettreEnPause() {
   if (estUnFlux(_fichierOuvert)) { _numero++; _s.arreter(_numero); }
   else                           _s.pause();
   _lecture = Lecture::Pause;
+  noterReprise();   // une boite laissee en pause peut s'eteindre sans prevenir
 }
 
 void Pointeuse::reprendre() {
@@ -146,12 +212,12 @@ void Pointeuse::surPose(const String& uid) {
     if (_lecture == Lecture::Pause)           { Serial.println("  reprise"); reprendre(); }
     else if (_lecture == Lecture::Joue)       { Serial.println("  deja en lecture"); }
     else if (_lecture == Lecture::Chargement) { Serial.println("  deja en cours d'ouverture"); }
-    else { preparerOrdre(*f); jouerDepuis(*f, 0); }   // liste finie : on recommence
+    else lancer(*f);   // arretee : on reprend ou on en etait, ou du debut si elle etait finie
     return;
   }
+  noterReprise();      // celle qu'on quitte, pour y revenir
   _uidCharge = uid;
-  preparerOrdre(*f);
-  jouerDepuis(*f, 0);
+  lancer(*f);
 }
 
 // En mode pointeuse, retirer la figurine ne touche pas a la lecture.
@@ -175,14 +241,22 @@ bool Pointeuse::lancerOuReprendre() {
   if (_lecture == Lecture::Chargement) return true;
   const Figurine* f = chargee();
   if (!f) return false;
-  preparerOrdre(*f);
-  jouerDepuis(*f, 0);
+  lancer(*f);
   return true;
 }
 
 bool Pointeuse::pisteSuivante() {
   const Figurine* f = chargee();
-  if (!f || f->pistes.size() < 2) return false;
+  if (!f) return false;
+  // Une seule piste : l'appui long la reprend du debut. C'est le seul geste qui
+  // permette de recommencer une histoire que la boite veut reprendre au milieu.
+  if (f->pistes.size() == 1) {
+    oublierReprise(_uidCharge);
+    preparerOrdre(*f);
+    jouerDepuis(*f, 0);
+    return true;
+  }
+  if (f->pistes.empty()) return false;
   // L'ordre se prepare avant le modulo : une liste modifiee depuis la page
   // n'a plus la taille de l'ordre qu'on tenait.
   if (_ordre.size() != f->pistes.size()) { preparerOrdre(*f); _position = 0; }
@@ -222,9 +296,9 @@ bool Pointeuse::commander(const String& action, const String& uid, String& erreu
   if (action == "lire") {
     const Figurine* f = _biblio.explicite(uid);
     if (!f) { erreur = "figurine inconnue"; return false; }
+    noterReprise();   // ce qui jouait, que ce soit elle ou une autre
     _uidCharge = uid;
-    preparerOrdre(*f);
-    jouerDepuis(*f, 0);
+    lancer(*f);
     return true;
   }
   erreur = "action inconnue : " + action;
@@ -236,6 +310,7 @@ bool Pointeuse::commander(const String& action, const String& uid, String& erreu
 // on l'arrete sinon, pour que la prochaine lecture parte bien de la nouvelle
 // liste plutot que de reprendre un fichier qui n'en fait plus partie.
 void Pointeuse::surModification(const String& uid) {
+  oublierReprise(uid);   // l'ancienne position ne designe plus forcement la meme piste
   if (uid != _uidCharge) return;
   const Figurine* f = _biblio.explicite(uid);
   if (f && _lecture == Lecture::Joue) {
@@ -243,7 +318,7 @@ void Pointeuse::surModification(const String& uid) {
     preparerOrdre(*f);
     jouerDepuis(*f, 0);
   }
-  else if (_lecture != Lecture::Arret) arreter("liste modifiee, lecture arretee");
+  else if (_lecture != Lecture::Arret) arreter("liste modifiee, lecture arretee", false);
 }
 
 // Fin de piste, silence, et reprises en attente.

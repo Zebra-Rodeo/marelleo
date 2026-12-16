@@ -294,6 +294,18 @@ progress{width:100%;height:.45rem;margin-top:.6rem;accent-color:var(--joue)}
       </label>
     </div>
 
+    <div class="carte">
+      <div class="ligne">
+        <div class="corps">
+          <div class="titre">Volume maximum</div>
+          <div class="sous">La molette garde toute sa course, mais ne dépasse pas ce niveau.</div>
+        </div>
+        <span class="sous" id="volume-max-valeur"></span>
+      </div>
+      <input type="range" id="volume-max" min="8" max="21" step="1" value="21"
+             aria-label="Volume maximum" style="width:100%;margin-top:.7rem">
+    </div>
+
     <div class="carte" id="reglages-reseau"></div>
 
     <div class="pile" id="orphelins"></div>
@@ -444,6 +456,8 @@ function afficherEtat(e) {
   afficherTelechargement(e.telechargement, avant && avant.telechargement);
   afficherMaj(e.maj);
   if (e.poseRequise !== undefined) $('pose-requise').checked = !!e.poseRequise;
+  // Pas pendant qu'on tient le curseur : l'état relu le ramènerait sous le doigt.
+  if (e.volumeMax !== undefined && document.activeElement !== $('volume-max')) afficherVolumeMax(e.volumeMax);
 
   const uid = e.badge ? e.badge.uid : null;
   if (uid !== badgeAffiche) {
@@ -1292,6 +1306,21 @@ async function installerMaj() {
   }
 }
 $('verifier').onclick = verifierMaj;
+
+function afficherVolumeMax(v) {
+  $('volume-max').value = v;
+  $('volume-max-valeur').textContent = Math.round(v / 21 * 100) + ' %';
+}
+$('volume-max').oninput = ev => {
+  $('volume-max-valeur').textContent = Math.round(ev.target.value / 21 * 100) + ' %';
+};
+$('volume-max').onchange = async ev => {
+  const reponse = await fetch('/api/reglages',
+    {method: 'POST', body: new URLSearchParams({volume_max: ev.target.value})});
+  if (!reponse.ok) { message('Réglage refusé.', true); return; }
+  afficherVolumeMax((await reponse.json()).volumeMax);
+  ev.target.blur();
+};
 
 $('pose-requise').onchange = async ev => {
   const reponse = await fetch('/api/reglages',

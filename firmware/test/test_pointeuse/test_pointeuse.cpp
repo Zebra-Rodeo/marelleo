@@ -10,14 +10,16 @@
 #include "pointeuse.h"
 
 struct Carnet : SortiesAudio {
-  struct Ouverture { std::string piste; uint32_t numero; };
+  struct Ouverture { std::string piste; uint32_t numero; uint32_t depuis; };
   std::vector<Ouverture> ouvertures;
   int arrets = 0, pauses = 0, reprises = 0;
   bool ampli_ = false;
   uint32_t dernierNumero = 0;   // ce que la tache tient pour « le dernier »
   uint32_t graine = 1;
 
-  void ouvrir(const String& piste, uint32_t numero) override { ouvertures.push_back({piste, numero}); dernierNumero = numero; }
+  uint32_t pos = 0;             // ou le lecteur dit en etre, en secondes
+  void ouvrir(const String& piste, uint32_t numero, uint32_t depuis) override { ouvertures.push_back({piste, numero, depuis}); dernierNumero = numero; }
+  uint32_t position() override { return pos; }
   void arreter(uint32_t numero) override { arrets++; dernierNumero = numero; }
   void pause() override   { pauses++; }
   void reprise() override { reprises++; }
@@ -354,9 +356,167 @@ void test_piste_suivante_reboucle() {
 
 void test_pas_de_piste_suivante() {
   TEST_ASSERT_FALSE(p->pisteSuivante());       // rien de charge
+}
+
+// --- la reprise
+
+// Ecouter : le lecteur avance, et le temps aussi.
+static void ecouter(uint32_t secondes) { carnet->pos += secondes; faux::avancer(secondes * 1000); p->rafraichirReprise(); }
+
+void test_changer_de_figurine_puis_revenir_reprend_ou_l_on_en_etait() {
+  p->surPose(LOUP); repondre(true);
+  finDePiste(); repondre(true);       // deuxieme piste
+  carnet->pos = 0; ecouter(125);
+  p->surPose(SEULE); repondre(true);  // une autre figurine prend la place
+  carnet->pos = 0; ecouter(30);
+  p->surPose(LOUP);
+  TEST_ASSERT_EQUAL_STRING("/loup/2.mp3", carnet->derniere().piste.c_str());
+  TEST_ASSERT_EQUAL(125 - Pointeuse::REPRISE_RECUL_S, carnet->derniere().depuis);
+  repondre(true);
+  TEST_ASSERT_EQUAL(1, p->pisteCourante());
+  finDePiste();                       // et la suite s'enchaine normalement
+  TEST_ASSERT_EQUAL_STRING("/loup/3.mp3", carnet->derniere().piste.c_str());
+  TEST_ASSERT_EQUAL(0, carnet->derniere().depuis);
+}
+
+// Eteindre la boite, la rallumer le lendemain : la pointeuse est neuve, seules
+// les reprises ecrites sur la carte reviennent.
+void test_la_reprise_survit_a_l_extinction() {
   p->surPose(SEULE); repondre(true);
-  TEST_ASSERT_FALSE(p->pisteSuivante());       // une seule piste
-  ETAT(Lecture::Joue);
+  ecouter(600);
+  p->arreter("extinction");
+  TEST_ASSERT_TRUE(p->reprisesAEcrire());
+  const std::vector<Reprise> surLaCarte = p->reprises();
+
+  Carnet c2; Pointeuse lendemain(*biblio, c2);
+  lendemain.chargerReprises(surLaCarte);
+  lendemain.surPose(SEULE);
+  TEST_ASSERT_EQUAL_STRING("/seule.mp3", c2.derniere().piste.c_str());
+  TEST_ASSERT_EQUAL(600 - Pointeuse::REPRISE_RECUL_S, c2.derniere().depuis);
+}
+
+void test_une_histoire_finie_recommence_au_debut() {
+  p->surPose(SEULE); repondre(true);
+  ecouter(600);
+  finDePiste();
+  ETAT(Lecture::Arret);
+  TEST_ASSERT_EQUAL(0, p->reprises().size());
+  p->surPose(SEULE);
+  TEST_ASSERT_EQUAL(0, carnet->derniere().depuis);
+}
+
+void test_une_histoire_a_peine_commencee_n_a_rien_a_reprendre() {
+  p->surPose(SEULE); repondre(true);
+  ecouter(7);
+  p->arreter("extinction");
+  TEST_ASSERT_EQUAL(0, p->reprises().size());
+}
+
+void test_un_direct_ne_se_reprend_pas() {
+  p->surPose(RADIO); repondre(true);
+  ecouter(600);
+  p->arreter("extinction");
+  TEST_ASSERT_EQUAL(0, p->reprises().size());
+}
+
+void test_la_pause_retient_la_position() {
+  p->surPose(SEULE); repondre(true);
+  carnet->pos = 300; faux::avancer(300000);
+  p->mettreEnPause();
+  TEST_ASSERT_TRUE(p->reprisesAEcrire());
+  TEST_ASSERT_EQUAL(300, p->reprises()[0].secondes);
+  TEST_ASSERT_FALSE(p->reprisesAEcrire());   // une seule fois par changement
+}
+
+void test_une_liste_modifiee_fait_oublier_la_reprise() {
+  p->surPose(LOUP); repondre(true); finDePiste(); repondre(true);
+  carnet->pos = 0; ecouter(200);
+  p->arreter("extinction");
+  TEST_ASSERT_EQUAL(1, p->reprises().size());
+  biblio->associer(LOUP, "Le loup", {"/autre.mp3", "/encore.mp3"});
+  p->surModification(LOUP);
+  TEST_ASSERT_EQUAL(0, p->reprises().size());
+}
+
+// La liste a change sans que la pointeuse en soit prevenue, par une ecriture
+// directe de library.json : la deuxieme piste n'est plus la meme histoire.
+void test_une_piste_remplacee_ne_se_reprend_pas_au_milieu() {
+  p->surPose(LOUP); repondre(true); finDePiste(); repondre(true);
+  carnet->pos = 0; ecouter(200);
+  p->arreter("extinction");
+  biblio->associer(LOUP, "Le loup", {"/loup/1.mp3", "/nouvelle.mp3", "/loup/3.mp3"});
+  p->surPose(LOUP);
+  TEST_ASSERT_EQUAL_STRING("/loup/1.mp3", carnet->derniere().piste.c_str());
+  TEST_ASSERT_EQUAL(0, carnet->derniere().depuis);
+}
+
+// Poser une figurine qui reprend a la vingtieme minute, puis une autre une
+// seconde plus tard : le lecteur annonce encore zero, et la reprise de la
+// premiere ne doit pas etre effacee pour autant.
+void test_deux_figurines_coup_sur_coup_n_effacent_pas_la_reprise() {
+  p->surPose(SEULE); repondre(true);
+  ecouter(1200);
+  p->surPose(LOUP); repondre(true);
+  carnet->pos = 0; ecouter(60);
+  p->surPose(SEULE); repondre(true);  // reprend a vingt minutes
+  carnet->pos = 0;                    // le lecteur n'a pas encore saute
+  faux::avancer(1000);
+  p->surPose(LOUP);                   // l'enfant change d'avis aussitot
+  bool trouvee = false;
+  for (const Reprise& r : p->reprises())
+    if (r.uid == SEULE) { trouvee = true; TEST_ASSERT_EQUAL(1200, r.secondes); }
+  TEST_ASSERT_TRUE(trouvee);
+}
+
+void test_en_melange_la_piste_reprise_passe_en_tete_et_les_autres_suivent() {
+  p->surPose(MELANGE); repondre(true);
+  finDePiste(); repondre(true);
+  const size_t enCours = p->pisteCourante();
+  carnet->pos = 0; ecouter(90);
+  p->arreter("extinction");
+  p->surPose(MELANGE);
+  TEST_ASSERT_EQUAL(87, carnet->derniere().depuis);
+  bool vues[6] = {false};
+  for (int i = 0; i < 6; i++) {
+    repondre(true);
+    if (i == 0) TEST_ASSERT_EQUAL(enCours, p->pisteCourante());
+    TEST_ASSERT_FALSE(vues[p->pisteCourante()]);
+    vues[p->pisteCourante()] = true;
+    faux::avancer(10000);
+    finDePiste();
+  }
+  ETAT(Lecture::Arret);
+}
+
+// Sans ce geste, une histoire que la boite reprend au milieu ne pourrait plus
+// jamais etre reecoutee depuis le debut.
+void test_appui_long_sur_une_piste_unique_recommence_au_debut() {
+  p->surPose(SEULE); repondre(true);
+  ecouter(600);
+  TEST_ASSERT_TRUE(p->pisteSuivante());
+  TEST_ASSERT_EQUAL_STRING("/seule.mp3", carnet->derniere().piste.c_str());
+  TEST_ASSERT_EQUAL(0, carnet->derniere().depuis);
+}
+
+void test_le_bouton_reprend_aussi_apres_un_arret() {
+  p->surPose(SEULE); repondre(true);
+  ecouter(600);
+  String e;
+  p->commander("arreter", "", e);
+  TEST_ASSERT_TRUE(p->lancerOuReprendre());
+  TEST_ASSERT_EQUAL(597, carnet->derniere().depuis);
+}
+
+void test_on_ne_retient_pas_plus_de_vingt_quatre_reprises() {
+  for (int i = 0; i < 40; i++) {
+    String uid = String("F") + String(std::to_string(i));
+    biblio->associer(uid, "x", {String("/") + String(std::to_string(i)) + ".mp3"});
+    p->surPose(uid); repondre(true);
+    carnet->pos = 0; ecouter(100);
+  }
+  p->arreter("extinction");
+  TEST_ASSERT_EQUAL(Pointeuse::REPRISES_MAX, p->reprises().size());
+  TEST_ASSERT_EQUAL_STRING("F39", p->reprises().back().uid.c_str());   // les plus recentes restent
 }
 
 void test_appui_court_relance_une_liste_finie() {
@@ -539,6 +699,19 @@ int main() {
   RUN_TEST(test_figurine_supprimee_pendant_la_lecture);
   RUN_TEST(test_le_melange_joue_chaque_piste_une_fois);
   RUN_TEST(test_deux_ecoutes_ne_donnent_pas_le_meme_desordre);
+  RUN_TEST(test_changer_de_figurine_puis_revenir_reprend_ou_l_on_en_etait);
+  RUN_TEST(test_la_reprise_survit_a_l_extinction);
+  RUN_TEST(test_une_histoire_finie_recommence_au_debut);
+  RUN_TEST(test_une_histoire_a_peine_commencee_n_a_rien_a_reprendre);
+  RUN_TEST(test_un_direct_ne_se_reprend_pas);
+  RUN_TEST(test_la_pause_retient_la_position);
+  RUN_TEST(test_une_liste_modifiee_fait_oublier_la_reprise);
+  RUN_TEST(test_une_piste_remplacee_ne_se_reprend_pas_au_milieu);
+  RUN_TEST(test_deux_figurines_coup_sur_coup_n_effacent_pas_la_reprise);
+  RUN_TEST(test_en_melange_la_piste_reprise_passe_en_tete_et_les_autres_suivent);
+  RUN_TEST(test_appui_long_sur_une_piste_unique_recommence_au_debut);
+  RUN_TEST(test_le_bouton_reprend_aussi_apres_un_arret);
+  RUN_TEST(test_on_ne_retient_pas_plus_de_vingt_quatre_reprises);
   RUN_TEST(test_dix_mille_gestes_au_hasard);
   return UNITY_END();
 }

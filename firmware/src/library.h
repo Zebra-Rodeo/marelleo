@@ -50,6 +50,9 @@ public:
   // A vrai, retirer la figurine met en pause, et la reposer reprend.
   bool poseRequise() const { return _poseRequise; }
   void poseRequise(bool v) { _poseRequise = v; }
+  // Le volume maximum choisi par les parents, sur l'echelle de la molette.
+  uint8_t volumeMax() const { return _volumeMax; }
+  void volumeMax(uint8_t v) { _volumeMax = v; }
   size_t  nombre()  const { return _figurines.size(); }
   const String& erreur() const { return _erreur; }
 
@@ -60,5 +63,6 @@ private:
   bool     _modifiable = false;
   uint8_t  _volume  = 13;
   bool     _poseRequise = false;
+  uint8_t  _volumeMax = 21;
   String   _erreur;
 };

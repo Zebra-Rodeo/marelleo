@@ -184,7 +184,7 @@ boîte redémarre dessus.
 Ensuite, `http://marelleo.local` depuis n'importe quel appareil du réseau.
 
 Bouton maintenu trois secondes à l'allumage : les identifiants WiFi sont
-effacés, la boîte le confirme par quatre notes montantes et rouvre son
+effacés, la boîte le confirme par un son distinct et rouvre son
 portail. C'est la porte de sortie d'une boîte
 qu'on déménage, ou qu'on donne.
 
